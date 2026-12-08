@@ -1,11 +1,14 @@
 // Free-form meal logging: "peanut butter 16g, dawn multigrain bread 60g and
-// honey in breakfast" → real meals with real foods.
+// honey in breakfast" → real meals with real foods. The same read also picks
+// up a body weight or the day's activity when the text gives one ("weighed
+// 69.2 this morning, 9k steps"), so one sentence can log the whole day.
 //
 // Two independent steps, deliberately kept apart:
 //
 //   1. parseMealDump  — read the text. Purely linguistic: split it into
-//      meals, pull out each food with its quantity and unit. The model
-//      never invents nutrition here, so a parse mistake is visible and
+//      meals, pull out each food with its quantity and unit, and any weight
+//      or activity figure stated. The model never invents nutrition (or a
+//      weight, or a step count) here, so a parse mistake is visible and
 //      fixable in the review UI before anything is written.
 //
 //   2. matchParsedItem — bind each parsed item to an actual food row, by
@@ -23,9 +26,11 @@ import { generateObject } from "ai";
 import { google } from "@ai-sdk/google";
 import { z } from "zod";
 
+import { statedActivity } from "@/lib/activity-log";
 import { generateAiFood, type AiFoodResult } from "@/lib/ai-food";
+import type { DayActivityInput } from "@/lib/daily-snapshot";
 import { searchFoodLadder, type FoodSearchResult } from "@/lib/food-search";
-import { dataTypeLabel } from "@/lib/food-format";
+import { dataTypeLabel, titleCase } from "@/lib/food-format";
 import { round1 } from "@/lib/utils";
 import { MAX_DUMP_CHARS } from "@/app/add/describe/types";
 
@@ -104,10 +109,65 @@ const DumpSchema = z.object({
       items: z.array(ModelItemSchema),
     })
   ),
+  // Nullable rather than optional, every field required: the model fills in
+  // what the schema demands and drops what it doesn't (see ModelItemSchema).
+  weight: z
+    .object({
+      value: z.number().describe("The number as stated."),
+      unit: z
+        .enum(["kg", "lb"])
+        .nullable()
+        .describe("'kg' or 'lb' when the text says which. Null for a bare number."),
+    })
+    .nullable()
+    .describe(
+      "The person's own body weight, only when the text reports one: 'weighed 69.2 this morning', 'scale said 152 lb'. Null otherwise. A food's weight is never this."
+    ),
+  activity: z
+    .object({
+      steps: z
+        .number()
+        .nullable()
+        .describe("Step count, when stated. '9k steps' is 9000."),
+      liftingMin: z
+        .number()
+        .nullable()
+        .describe(
+          "Minutes of strength training — lifting, gym, weights, calisthenics. 'an hour at the gym' is 60."
+        ),
+      cardioMin: z
+        .number()
+        .nullable()
+        .describe(
+          "Minutes of cardio — running, cycling, swimming, sport, a timed walk. A walk given only as steps is not cardio."
+        ),
+      activeKcal: z
+        .number()
+        .nullable()
+        .describe(
+          "An active-calorie total the text states outright, e.g. from a watch: 'burned 450 active calories'. Never estimate one."
+        ),
+    })
+    .nullable()
+    .describe(
+      "The day's activity, only the figures the text states. Null when it mentions no activity."
+    ),
 });
 
 export type ParsedItem = z.infer<typeof ParsedItemSchema>;
 export type ParsedMeal = z.infer<typeof DumpSchema>["meals"][number];
+
+/** A body weight as stated. `unit` null means a bare number, which the
+ *  caller reads in the user's own unit. */
+export type ParsedWeight = { value: number; unit: "kg" | "lb" | null };
+
+/** Everything one description yields. Any part can be empty; all three
+ *  empty means the text held nothing we can log. */
+export type ParsedDump = {
+  meals: ParsedMeal[];
+  weight: ParsedWeight | null;
+  activity: DayActivityInput | null;
+};
 
 export type ParseMealContext = {
   /** The meal names available today — the user's defaults plus what they've
@@ -118,16 +178,18 @@ export type ParseMealContext = {
 };
 
 /**
- * Read a free-form description of what someone ate into structured meals.
- * Returns [] when the text holds no recognisable food — the caller shows
- * that as "couldn't read that", never as an empty successful parse.
+ * Read a free-form description of what someone ate — and, if they say, what
+ * they weighed and how active they were — into structured parts. Returns an
+ * empty dump when the text holds none of those; the caller shows that as
+ * "couldn't read that", never as an empty successful parse.
  */
 export async function parseMealDump(
   text: string,
   ctx: ParseMealContext
-): Promise<ParsedMeal[]> {
+): Promise<ParsedDump> {
+  const empty: ParsedDump = { meals: [], weight: null, activity: null };
   const trimmed = text.trim().slice(0, MAX_DUMP_CHARS);
-  if (trimmed.length < 3) return [];
+  if (trimmed.length < 3) return empty;
 
   const known =
     ctx.knownMealNames.length > 0
@@ -139,22 +201,23 @@ export async function parseMealDump(
     schema: DumpSchema,
     schemaName: "MealDump",
     schemaDescription:
-      "Meals and the foods in them, read out of a free-form description of what someone ate.",
+      "Meals and the foods in them, plus any body weight or activity stated, read out of a free-form description of someone's day.",
     system: [
-      "You read a person's description of what they ate and turn it into structured meals.",
-      "You are a reader, not a nutritionist: never invent calories or macros, and never add a food the text doesn't mention.",
+      "You read a person's description of what they ate — and anything they say about their body weight or the day's activity — and turn it into structured data.",
+      "You are a reader, not a nutritionist: never invent calories or macros, never add a food the text doesn't mention, and never fill in a weight or activity figure the text doesn't state.",
       "",
       "Rules:",
       `- The user's meal names today are: ${known}. When the text names a meal, reuse that name verbatim (matching case) instead of a synonym.`,
       "- Snap onto a listed name whenever it's the same kind of meal: any snack is the listed snack meal, 'supper' is a listed Dinner. Only a meal with no listed counterpart keeps the text's own word, capitalised ('Lunch' when no lunch is listed) — the list is for matching, not a limit, so never leave it null for that reason.",
       "- Whenever the text says which meal it was ('for a snack', 'at breakfast', 'before bed'), set mealName — never leave it null just because the wording is casual.",
-      "- Only when the text mentions no meal at all, emit a single meal with mealName null.",
+      "- Only when the text mentions food but no meal, emit a single meal with mealName null. Text with no food at all yields no meals.",
       "- Group foods under the meal the text puts them in. A description covering two meals yields two entries.",
       "- Split compound descriptions into one item per food. 'toast with butter and honey' is three items.",
       "- Keep the food's own words in `query` — 'roti', 'daal chawal', 'protein shake' — but strip quantities, brands and cooking adjectives.",
       "- A gram or millilitre figure in the text is authoritative: put the number in `quantity` and 'g'/'ml' in `unit`.",
       "- A food added TO another one — milk in tea, butter on toast, a drizzle of oil, sugar in coffee — is a small amount, not a serving of its own. Give those in grams: a splash of milk in tea is about 30 g, not a cup.",
-      "- Ignore anything that isn't food: greetings, feelings, plans, times of day already captured in timeHhmm.",
+      "- Body weight and activity go in `weight` and `activity`, never in a meal. 16 g of peanut butter is a food; weighing 69 kg is a weight.",
+      "- Ignore anything else: greetings, feelings, plans, times of day already captured in timeHhmm.",
       `- The local time right now is ${ctx.nowHhmm}.`,
     ].join("\n"),
     prompt: trimmed,
@@ -165,6 +228,14 @@ export async function parseMealDump(
   // the second one out entirely by arriving first.
   let budget = MAX_PARSED_ITEMS;
   const meals: ParsedMeal[] = [];
+  // A known name comes back exactly as the user spells it; a new one is
+  // title-cased, since the model doesn't reliably capitalise it ("snack").
+  const knownByLower = new Map(ctx.knownMealNames.map((n) => [n.toLowerCase(), n]));
+  const mealNameOf = (raw: string | null) => {
+    const name = raw?.trim();
+    if (!name) return null;
+    return knownByLower.get(name.toLowerCase()) ?? titleCase(name);
+  };
   for (const meal of object.meals.slice(0, MAX_PARSED_MEALS)) {
     const items = meal.items
       .filter((i) => i.query.trim().length > 0)
@@ -172,14 +243,26 @@ export async function parseMealDump(
     budget -= items.length;
     if (items.length > 0) {
       meals.push({
-        mealName: meal.mealName?.trim() || null,
+        mealName: mealNameOf(meal.mealName),
         timeHhmm: meal.timeHhmm?.trim() || null,
         items: items.map((i) => normalizeParsedItem(ParsedItemSchema.parse(i))),
       });
     }
     if (budget <= 0) break;
   }
-  return meals;
+
+  return {
+    meals,
+    weight: readWeight(object.weight),
+    activity: object.activity && statedActivity(object.activity),
+  };
+}
+
+function readWeight(
+  w: { value: number; unit: "kg" | "lb" | null } | null
+): ParsedWeight | null {
+  if (!w || !Number.isFinite(w.value) || w.value <= 0) return null;
+  return { value: round1(w.value), unit: w.unit };
 }
 
 /** Trim and default the fields the schema can't express on its own. */

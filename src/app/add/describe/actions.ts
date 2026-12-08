@@ -1,5 +1,10 @@
 "use server";
 
+import { upsertActivity } from "@/app/actions/activity";
+import { logWeight } from "@/app/actions/weight";
+import { statedActivity, type ActivityLogInput } from "@/lib/activity-log";
+import { WEIGHT_MAX_KG, WEIGHT_MIN_KG } from "@/lib/bmr";
+import type { DayActivityInput } from "@/lib/daily-snapshot";
 import { db } from "@/lib/db";
 import {
   autoMealNameInTz,
@@ -28,7 +33,8 @@ import { persistableFdcId, round1 } from "@/lib/utils";
 import type { DescribedItem, LogDescribedInput } from "./types";
 
 /**
- * Write a reviewed free-form dump into the diary.
+ * Write a reviewed free-form dump into the diary, along with any weight and
+ * activity it stated.
  *
  * The meal each group lands in is resolved by name on the day, so a group
  * called "Breakfast" fills the user's Breakfast placeholder rather than
@@ -37,6 +43,9 @@ import type { DescribedItem, LogDescribedInput } from "./types";
  *
  * Nutrients are recomputed here from `per100g × grams`. The client's
  * displayed kcal never reaches the database.
+ *
+ * The weight is checked before anything is written, so a bad one can't leave
+ * the meals saved and the retry doubling them.
  */
 export async function logDescribedMeals(
   input: LogDescribedInput
@@ -49,6 +58,16 @@ export async function logDescribedMeals(
       ? input.dayKey
       : dayKeyInTz(tz);
   if (isFutureDayKey(tz, dayKey)) throw new Error("Cannot log a future date");
+
+  const weightKg = input.weightKg ?? null;
+  if (
+    weightKg != null &&
+    (!Number.isFinite(weightKg) ||
+      weightKg < WEIGHT_MIN_KG ||
+      weightKg > WEIGHT_MAX_KG)
+  ) {
+    throw new Error("Invalid weight");
+  }
 
   const nowHhmm = timeInputValueInTz(new Date(), tz);
 
@@ -85,7 +104,7 @@ export async function logDescribedMeals(
 
   // One transaction for the whole dump: a half-written breakfast is worse
   // than a failed one, and the retry is a single tap.
-  await db.$transaction(async (tx) => {
+  if (groups.length > 0) await db.$transaction(async (tx) => {
     // Stamped in order so foods keep the sequence they were described in.
     // Which day a food belongs to comes from its meal, never from this
     // (see lib/food-day.ts), so "now" is safe on a backfilled day.
@@ -156,7 +175,44 @@ export async function logDescribedMeals(
     }
   });
 
+  // Through the same actions the weight and activity cards use, so the
+  // profile's current weight and the day's burn update exactly as they do
+  // there.
+  // Independent of each other, so side by side.
+  await Promise.all([
+    weightKg != null && logWeight(weightKg, dayKey),
+    input.activity &&
+      withDaysOtherActivity(userId, dayKey, input.activity).then(
+        (activity) => activity && upsertActivity(dayKey, activity)
+      ),
+  ]);
+
   revalidateDiary("/diary", "/add");
+}
+
+/**
+ * The stated figures laid over the day's existing ones. upsertActivity
+ * replaces the whole day, so "lifted 45 min" alone would otherwise wipe the
+ * steps already there. Null when nothing stated survives the range checks.
+ */
+async function withDaysOtherActivity(
+  userId: string,
+  dayKey: string,
+  stated: DayActivityInput
+): Promise<ActivityLogInput | null> {
+  const s = statedActivity(stated);
+  if (!s) return null;
+
+  const current = await db.activityLog.findUnique({
+    where: { userId_dayKey: { userId, dayKey } },
+    select: { steps: true, liftingMin: true, cardioMin: true, activeKcal: true },
+  });
+  return {
+    steps: s.steps ?? current?.steps,
+    liftingMin: s.liftingMin ?? current?.liftingMin,
+    cardioMin: s.cardioMin ?? current?.cardioMin,
+    activeKcal: s.activeKcal ?? current?.activeKcal,
+  };
 }
 
 /** Which of the named meals this user actually owns. */

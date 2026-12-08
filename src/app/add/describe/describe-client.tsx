@@ -5,10 +5,16 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Check,
+  Dumbbell,
+  Flame,
+  Footprints,
+  HeartPulse,
   Loader2,
   Sparkles,
   Trash2,
   TriangleAlert,
+  Weight,
+  type LucideIcon,
 } from "lucide-react";
 
 import { AppLink } from "@/components/app-link";
@@ -23,7 +29,21 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import type { listMealsOnDay } from "@/app/actions/meals";
+import {
+  kgToLb,
+  lbToKg,
+  unitLabel,
+  WEIGHT_MAX_KG,
+  WEIGHT_MIN_KG,
+  type Units,
+} from "@/lib/bmr";
 import { formatTimeInTz } from "@/lib/clock";
+import {
+  sanitizeActivity,
+  statedActivity,
+  type ActivityLogInput,
+} from "@/lib/activity-log";
+import type { DayActivityInput } from "@/lib/daily-snapshot";
 import {
   dataTypeLabel,
   displayFoodName,
@@ -31,6 +51,7 @@ import {
   formatGrams,
   formatQty,
 } from "@/lib/food-format";
+import { metricColor } from "@/lib/metric-colors";
 import { scaleFrom100g } from "@/lib/nutrition";
 import { resolveGrams, type GramsBasis } from "@/lib/portion";
 import type { SearchFood } from "@/lib/use-food-search";
@@ -41,7 +62,7 @@ import { MAX_DUMP_CHARS, type DescribedMeal } from "./types";
 
 // Type-only: the parser's output shape. Erased at compile time, so none of
 // ai-meal.ts's server-side imports reach the browser.
-import type { ParsedItem, ParsedMeal } from "@/lib/ai-meal";
+import type { ParsedDump, ParsedItem, ParsedMeal } from "@/lib/ai-meal";
 
 // A meal already on the day, or a default-meal placeholder waiting to
 // become one. Derived from the server action's return type — the action
@@ -80,12 +101,64 @@ type Group = {
   rows: Row[];
 };
 
+/** A stated body weight, kept as typed so the field can hold "69." mid-edit.
+ *  In the unit the text used — a metric user who says "152 lb" sees lb. */
+type WeightDraft = { text: string; unit: "kg" | "lb" };
+
+type ActivityKey = keyof DayActivityInput;
+
+/** One string per stated figure; a key that's absent is a row not shown. */
+type ActivityDraft = Partial<Record<ActivityKey, string>>;
+
+const ACTIVITY_FIELDS: {
+  key: ActivityKey;
+  label: string;
+  unit: string;
+  icon: LucideIcon;
+  color: string;
+}[] = [
+  { key: "steps", label: "Steps", unit: "steps", icon: Footprints, color: metricColor.activity },
+  { key: "liftingMin", label: "Lifting", unit: "min", icon: Dumbbell, color: metricColor.energy },
+  { key: "cardioMin", label: "Cardio", unit: "min", icon: HeartPulse, color: metricColor.calendar },
+  { key: "activeKcal", label: "Active calories", unit: "kcal", icon: Flame, color: metricColor.energy },
+];
+
+/** The draft as kg, or null when it isn't a weight we'd accept. */
+function weightKgOf(w: WeightDraft | null): number | null {
+  if (!w) return null;
+  const v = parseFiniteNumber(w.text, { min: 0 });
+  if (v == null) return null;
+  const kg = w.unit === "lb" ? lbToKg(v) : v;
+  return kg >= WEIGHT_MIN_KG && kg <= WEIGHT_MAX_KG ? kg : null;
+}
+
+/** The draft's text as numbers, for the same range checks the server
+ *  applies. */
+function draftNumbers(a: ActivityDraft): ActivityLogInput {
+  return {
+    steps: parseFiniteNumber(a.steps ?? ""),
+    liftingMin: parseFiniteNumber(a.liftingMin ?? ""),
+    cardioMin: parseFiniteNumber(a.cardioMin ?? ""),
+    activeKcal: parseFiniteNumber(a.activeKcal ?? ""),
+  };
+}
+
+/** The parsed figures as editable rows — one per figure the text stated. */
+function toActivityDraft(a: DayActivityInput | null): ActivityDraft | null {
+  if (!a) return null;
+  const draft: ActivityDraft = {};
+  for (const { key } of ACTIVITY_FIELDS) {
+    if (a[key] != null) draft[key] = String(a[key]);
+  }
+  return Object.keys(draft).length > 0 ? draft : null;
+}
+
 // How many items resolve at once. Each one can hit USDA, Open Food Facts
 // and a model call, so this is politeness to those APIs as much as pacing.
 const RESOLVE_CONCURRENCY = 4;
 
 const EXAMPLE =
-  "Peanut butter 16g, Dawn multigrain bread 2 slices and a teaspoon of honey for breakfast.\nChicken biryani, about a plate, for lunch.";
+  "Peanut butter 16g, Dawn multigrain bread 2 slices and a teaspoon of honey for breakfast.\nChicken biryani, about a plate, for lunch.\nWeighed 69.2 this morning, 9k steps and 45 min at the gym.";
 
 function kcalOf(row: Row): number {
   if (!row.chosen) return 0;
@@ -114,12 +187,14 @@ export function DescribeClient({
   isToday,
   timezone,
   suggestedMealName,
+  units,
 }: {
   mealOptions: MealOption[];
   dayKey: string;
   isToday: boolean;
   timezone: string;
   suggestedMealName: string;
+  units: Units;
 }) {
   const router = useRouter();
   const backHref = isToday ? "/" : `/day/${dayKey}`;
@@ -128,6 +203,8 @@ export function DescribeClient({
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
+  const [weight, setWeight] = useState<WeightDraft | null>(null);
+  const [activity, setActivity] = useState<ActivityDraft | null>(null);
   const [saving, startSaving] = useTransition();
 
   // Bumped on every read, so results from an abandoned parse can't land in
@@ -251,16 +328,27 @@ export function DescribeClient({
         setPhase("compose");
         return;
       }
-      const parsed: ParsedMeal[] = json.meals ?? [];
-      if (parsed.length === 0) {
+      const dump: ParsedDump = {
+        meals: json.meals ?? [],
+        weight: json.weight ?? null,
+        activity: json.activity ?? null,
+      };
+      if (dump.meals.length === 0 && !dump.weight && !dump.activity) {
         setError(
-          "I couldn't find any food in that. Name the foods and roughly how much."
+          "I couldn't find any food, weight or activity in that. Name the foods and roughly how much."
         );
         setPhase("compose");
         return;
       }
-      const next = parsed.map(toGroup);
+      const next = dump.meals.map(toGroup);
       setGroups(next);
+      setWeight(
+        dump.weight && {
+          text: String(dump.weight.value),
+          unit: dump.weight.unit ?? unitLabel(units),
+        }
+      );
+      setActivity(toActivityDraft(dump.activity));
       setPhase("review");
       void resolveAll(next, token);
     } catch {
@@ -295,6 +383,8 @@ export function DescribeClient({
   function startOver() {
     runId.current += 1;
     setGroups([]);
+    setWeight(null);
+    setActivity(null);
     setError(null);
     setPhase("compose");
   }
@@ -308,6 +398,31 @@ export function DescribeClient({
     g.rows.some((r) => r.status === "resolving")
   );
   const totalKcal = groups.reduce((a, g) => a + groupKcal(g), 0);
+  const weightKg = weightKgOf(weight);
+  const activityNumbers = activity ? draftNumbers(activity) : null;
+  const activityToLog = activityNumbers && statedActivity(activityNumbers);
+  // A shown row that the range checks turn to null is one to fix.
+  const activityDay = activityNumbers && sanitizeActivity(activityNumbers);
+  // A row that's on screen but unreadable holds the button: saving would
+  // quietly drop a number the user can see.
+  const weightInvalid = weight != null && weightKg == null;
+  const invalidActivity = new Set(
+    ACTIVITY_FIELDS.filter(
+      ({ key }) => activity?.[key] != null && activityDay?.[key] == null
+    ).map(({ key }) => key)
+  );
+  const bodyInvalid = weightInvalid || invalidActivity.size > 0;
+  const nothingToLog =
+    loggable.length === 0 && weightKg == null && activityToLog == null;
+
+  const summary = [
+    loggable.length > 0 &&
+      `${loggable.length} ${loggable.length === 1 ? "food" : "foods"} · ${groups.length} ${groups.length === 1 ? "meal" : "meals"}`,
+    weightKg != null && "weight",
+    activityToLog != null && "activity",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   function onSave() {
     const payload: DescribedMeal[] = groups
@@ -347,11 +462,16 @@ export function DescribeClient({
       })
       .filter((m) => m.items.length > 0);
 
-    if (payload.length === 0) return;
+    if (nothingToLog || bodyInvalid) return;
 
     startSaving(async () => {
       try {
-        await logDescribedMeals({ dayKey, meals: payload });
+        await logDescribedMeals({
+          dayKey,
+          meals: payload,
+          weightKg,
+          activity: activityToLog,
+        });
         router.push(backHref);
         router.refresh();
       } catch (err) {
@@ -398,8 +518,9 @@ export function DescribeClient({
                   Check this over
                 </h1>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Weights are estimates unless you gave one. Tap a food to
-                  swap the match.
+                  {groups.length > 0
+                    ? "Portions are estimates unless you gave a weight. Tap a food to swap the match."
+                    : "Nothing is saved until you log it."}
                 </p>
               </div>
               <button
@@ -427,6 +548,19 @@ export function DescribeClient({
                 onRemoveRow={(rowId) => onRemoveRow(group.id, rowId)}
               />
             ))}
+
+            {(weight || activity) && (
+              <BodyCard
+                weight={weight}
+                weightInvalid={weightInvalid}
+                activity={activity}
+                invalidActivity={invalidActivity}
+                onWeightChange={setWeight}
+                onActivityChange={(next) =>
+                  setActivity(Object.keys(next).length > 0 ? next : null)
+                }
+              />
+            )}
           </div>
         )}
       </main>
@@ -436,16 +570,17 @@ export function DescribeClient({
           <div className="mx-auto flex w-full max-w-2xl items-center justify-between gap-4 px-6 py-4">
             <div className="min-w-0">
               <div className="text-sm font-semibold tabular-nums">
-                {Math.round(totalKcal)} kcal
+                {loggable.length > 0
+                  ? `${Math.round(totalKcal)} kcal`
+                  : "No food"}
               </div>
               <div className="truncate text-[11px] text-muted-foreground">
-                {loggable.length} {loggable.length === 1 ? "food" : "foods"} ·{" "}
-                {groups.length} {groups.length === 1 ? "meal" : "meals"}
+                {summary || "Nothing to log"}
               </div>
             </div>
             <Button
               onClick={onSave}
-              disabled={saving || stillResolving || loggable.length === 0}
+              disabled={saving || stillResolving || nothingToLog || bodyInvalid}
               className="rounded-full px-6"
             >
               {saving ? (
@@ -464,6 +599,134 @@ export function DescribeClient({
         </div>
       )}
     </>
+  );
+}
+
+/** What the description said about the body rather than the plate. Every
+ *  figure stays editable and removable, like a food row. */
+function BodyCard({
+  weight,
+  weightInvalid,
+  activity,
+  invalidActivity,
+  onWeightChange,
+  onActivityChange,
+}: {
+  weight: WeightDraft | null;
+  weightInvalid: boolean;
+  activity: ActivityDraft | null;
+  invalidActivity: Set<ActivityKey>;
+  onWeightChange: (next: WeightDraft | null) => void;
+  onActivityChange: (next: ActivityDraft) => void;
+}) {
+  const weightRange =
+    weight?.unit === "lb"
+      ? `${Math.round(kgToLb(WEIGHT_MIN_KG))}–${Math.round(kgToLb(WEIGHT_MAX_KG))} lb`
+      : `${WEIGHT_MIN_KG}–${WEIGHT_MAX_KG} kg`;
+
+  return (
+    <Card className="overflow-hidden rounded-2xl border-border/60 p-0 shadow-none">
+      <header className="border-b border-border/60 bg-muted/20 px-5 py-3">
+        <h2 className="text-sm font-semibold tracking-tight">
+          {weight && activity
+            ? "Weight & activity"
+            : weight
+              ? "Weight"
+              : "Activity"}
+        </h2>
+        {activity && (
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            Sets these on the day. Anything you didn&apos;t mention stays as
+            it is.
+          </p>
+        )}
+      </header>
+
+      <ul className="divide-y divide-border/60">
+        {weight && (
+          <BodyRow
+            icon={Weight}
+            color={metricColor.weight}
+            label="Weight"
+            hint={weightInvalid ? `Between ${weightRange}` : null}
+            value={weight.text}
+            unit={weight.unit}
+            onChange={(text) => onWeightChange({ ...weight, text })}
+            onRemove={() => onWeightChange(null)}
+          />
+        )}
+        {activity &&
+          ACTIVITY_FIELDS.filter(({ key }) => activity[key] != null).map(
+            ({ key, label, unit, icon, color }) => (
+              <BodyRow
+                key={key}
+                icon={icon}
+                color={color}
+                label={label}
+                hint={invalidActivity.has(key) ? "Check this number" : null}
+                value={activity[key]!}
+                unit={unit}
+                onChange={(text) => onActivityChange({ ...activity, [key]: text })}
+                onRemove={() => {
+                  const next = { ...activity };
+                  delete next[key];
+                  onActivityChange(next);
+                }}
+              />
+            )
+          )}
+      </ul>
+    </Card>
+  );
+}
+
+function BodyRow({
+  icon: Icon,
+  color,
+  label,
+  hint,
+  value,
+  unit,
+  onChange,
+  onRemove,
+}: {
+  icon: LucideIcon;
+  color: string;
+  label: string;
+  /** Shown in place of nothing when the value can't be saved as typed. */
+  hint: string | null;
+  value: string;
+  unit: string;
+  onChange: (text: string) => void;
+  onRemove: () => void;
+}) {
+  return (
+    <li className="flex items-center gap-2 px-5 py-3">
+      <Icon className="h-4 w-4 shrink-0" style={{ color }} />
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-medium">{label}</p>
+        {hint && <p className="mt-0.5 text-[11px] text-destructive">{hint}</p>}
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <Input
+          value={value}
+          inputMode="decimal"
+          aria-label={label}
+          aria-invalid={hint ? true : undefined}
+          onChange={(e) => onChange(e.target.value)}
+          className="h-8 w-16 rounded-lg px-1.5 text-right text-sm tabular-nums"
+        />
+        <span className="w-8 text-[11px] text-muted-foreground">{unit}</span>
+      </div>
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Don't log ${label.toLowerCase()}`}
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+      >
+        <Trash2 className="h-3.5 w-3.5" />
+      </button>
+    </li>
   );
 }
 
@@ -488,7 +751,8 @@ function ComposeStep({
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Plain words. Give grams where you know them and I&apos;ll estimate
-          the rest, then you check it before anything is logged.
+          the rest. Your weight and the day&apos;s steps or workout can go in
+          too. You check it all before anything is logged.
         </p>
       </div>
 

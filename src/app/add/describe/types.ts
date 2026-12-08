@@ -4,6 +4,7 @@
 // only export async functions — the client needs these shapes too.
 
 import type { AiFoodDraft } from "@/lib/ai-food";
+import type { DayActivityInput } from "@/lib/daily-snapshot";
 import type { Nutrients } from "@/lib/nutrition";
 
 /** Longest dump we'll read. A day's eating, not a food journal. Lives here
@@ -53,4 +54,9 @@ export type LogDescribedInput = {
   /** Day to log onto, "YYYY-MM-DD". Null means today. */
   dayKey: string | null;
   meals: DescribedMeal[];
+  /** A body weight to record on the day, already in kg. */
+  weightKg: number | null;
+  /** The activity figures the text stated. Only the non-null ones are
+   *  written; the day's other figures stay as they are. */
+  activity: DayActivityInput | null;
 };

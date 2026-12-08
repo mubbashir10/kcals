@@ -46,6 +46,7 @@ export default async function DescribePage({
         isToday={dayKey === todayKey}
         timezone={tz}
         suggestedMealName={autoMealNameInTz(now, tz)}
+        units={profile.units === "imperial" ? "imperial" : "metric"}
       />
     </div>
   );

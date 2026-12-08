@@ -1,4 +1,5 @@
-// Step 1 of free-form meal logging: read the text.
+// Step 1 of free-form meal logging: read the text — meals, plus any body
+// weight or activity it states.
 //
 // A route handler rather than a Server Action because /resolve, which the
 // client fires once per parsed item, has to run in parallel — Server
@@ -46,11 +47,11 @@ export async function POST(req: Request) {
   );
 
   try {
-    const meals = await parseMealDump(text, {
+    const dump = await parseMealDump(text, {
       knownMealNames,
       nowHhmm: timeInputValueInTz(new Date(), tz),
     });
-    return NextResponse.json({ meals, dayKey: day });
+    return NextResponse.json({ ...dump, dayKey: day });
   } catch (err) {
     console.error("[meals/parse] failed", err);
     return NextResponse.json(
