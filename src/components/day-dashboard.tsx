@@ -16,6 +16,10 @@ import { DayHero, type WeekSummary } from "@/components/day-hero";
 import { FriendsStrip } from "@/components/friends-strip";
 import { MaintenanceCard } from "@/components/maintenance-card";
 import { DayMealList } from "@/components/day-meal-list";
+import {
+  DescribeMealButton,
+  DescribeMealLink,
+} from "@/components/describe-meal-link";
 import { NewMealButton } from "@/components/new-meal-button";
 import { SectionWidgetMenu } from "@/components/section-widget-menu";
 import { WeightCard } from "@/components/weight-card";
@@ -138,19 +142,21 @@ export function DayDashboard({
           units={units}
         />
         {/* Logging is the app's main job, so it's always a thumb away: floating
-            on a phone, parked under the hero on a big screen. */}
+            on a phone, parked under the hero on a big screen. Describing a
+            meal rides alongside as the round sparkle button. */}
         {!mealsEmpty && (
-          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center pb-[calc(env(safe-area-inset-bottom)+1rem)] lg:pointer-events-auto lg:static lg:mt-3 lg:pb-0">
+          <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center gap-2 pb-[calc(env(safe-area-inset-bottom)+1rem)] lg:pointer-events-auto lg:static lg:mt-3 lg:pb-0">
             <AppLink
               href={`/add?day=${dayKey}`}
               className={cn(
                 buttonVariants({ size: "lg" }),
-                "pointer-events-auto h-12 gap-1.5 rounded-full px-6 font-semibold shadow-card-lg lg:w-full"
+                "pointer-events-auto h-12 gap-1.5 rounded-full px-6 font-semibold shadow-card-lg lg:flex-1"
               )}
             >
               <Plus className="h-4 w-4" />
               Add food
             </AppLink>
+            <DescribeMealButton dayKey={dayKey} />
           </div>
         )}
       </div>
@@ -260,13 +266,16 @@ export function DayDashboard({
                     <p className="text-sm text-muted-foreground">
                       No meals logged{isToday ? " yet" : " this day"}.
                     </p>
-                    <AppLink
-                      href={`/add?day=${dayKey}`}
-                      className={cn(buttonVariants({ size: "lg" }), "mt-4 rounded-full")}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      Add food
-                    </AppLink>
+                    <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                      <AppLink
+                        href={`/add?day=${dayKey}`}
+                        className={cn(buttonVariants({ size: "lg" }), "rounded-full")}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add food
+                      </AppLink>
+                      <DescribeMealLink dayKey={dayKey} />
+                    </div>
                   </Card>
                 ) : (
                   <>
