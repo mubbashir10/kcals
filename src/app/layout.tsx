@@ -96,7 +96,7 @@ export const viewport = {
   themeColor: [
     // The theme's --background in each mode (see globals.css).
     { media: "(prefers-color-scheme: light)", color: "#f5f4fb" },
-    { media: "(prefers-color-scheme: dark)", color: "#12122b" },
+    { media: "(prefers-color-scheme: dark)", color: "#001720" },
   ],
   width: "device-width",
   initialScale: 1,

@@ -49,7 +49,7 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Theme: fruit stand. A cool lilac page (deep indigo after dark) that stays
+/* Theme: fruit stand. A cool lilac page (deep sea teal after dark) that stays
    out of the way so the colour can be loud where it means something:
 
    - the tangerine-to-rose gradient is what you can do: the day's header band,
@@ -109,25 +109,25 @@
 }
 
 .dark {
-  --background: oklch(0.198 0.049 281);
-  --foreground: oklch(0.968 0.016 290);
-  --card: oklch(0.244 0.056 281);
-  --card-foreground: oklch(0.968 0.016 290);
-  --popover: oklch(0.279 0.07 281);
-  --popover-foreground: oklch(0.968 0.016 290);
+  --background: oklch(0.19 0.04 222);
+  --foreground: oklch(0.97 0.015 200);
+  --card: oklch(0.245 0.046 220);
+  --card-foreground: oklch(0.97 0.015 200);
+  --popover: oklch(0.28 0.05 220);
+  --popover-foreground: oklch(0.97 0.015 200);
   --primary: oklch(0.704 0.195 40.9);
   --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.968 0.016 290);
-  --secondary-foreground: oklch(0.243 0.063 286);
-  --muted: oklch(0.288 0.065 282);
-  --muted-foreground: oklch(0.741 0.054 289);
-  --accent: oklch(0.284 0.064 298);
+  --secondary: oklch(0.97 0.015 200);
+  --secondary-foreground: oklch(0.19 0.04 222);
+  --muted: oklch(0.29 0.05 220);
+  --muted-foreground: oklch(0.78 0.055 210);
+  --accent: oklch(0.3 0.055 208);
   --accent-foreground: oklch(0.824 0.106 46.5);
   --destructive: oklch(0.689 0.2 22.4);
   --destructive-foreground: oklch(1 0 0);
   --success: oklch(0.79 0.15 162);
-  --border: oklch(0.319 0.07 283);
-  --input: oklch(0.319 0.07 283);
+  --border: oklch(0.335 0.055 218);
+  --input: oklch(0.335 0.055 218);
   --ring: oklch(0.704 0.195 40.9);
   --chart-1: oklch(0.704 0.195 40.9);
   --chart-2: oklch(0.785 0.133 182);
@@ -140,13 +140,13 @@
   --glow-primary: oklch(0.704 0.195 40.9 / 0.3);
   --glow-weight: oklch(0.555 0.227 268.6 / 0.3);
   --glow-activity: oklch(0.566 0.137 244.5 / 0.28);
-  --sidebar: oklch(0.198 0.049 281);
-  --sidebar-foreground: oklch(0.968 0.016 290);
+  --sidebar: oklch(0.19 0.04 222);
+  --sidebar-foreground: oklch(0.97 0.015 200);
   --sidebar-primary: oklch(0.704 0.195 40.9);
   --sidebar-primary-foreground: oklch(1 0 0);
-  --sidebar-accent: oklch(0.288 0.065 282);
-  --sidebar-accent-foreground: oklch(0.968 0.016 290);
-  --sidebar-border: oklch(0.288 0.065 282);
+  --sidebar-accent: oklch(0.29 0.05 220);
+  --sidebar-accent-foreground: oklch(0.97 0.015 200);
+  --sidebar-border: oklch(0.29 0.05 220);
   --sidebar-ring: oklch(0.704 0.195 40.9);
 }
 
@@ -279,17 +279,18 @@
   }
 
   /* Ambient page background: tangerine bleeding down from the top left, a
-     little violet from the right. Used on the home / settings / weight
+     little violet from the right in light mode. Used on the home / settings / weight
      pages. */
   .ambient {
     background:
       radial-gradient(60% 55% at 12% 0%, oklch(0.78 0.16 50 / 0.26) 0%, transparent 70%),
       radial-gradient(50% 45% at 92% 4%, oklch(0.7 0.17 295 / 0.16) 0%, transparent 70%);
   }
+  /* After dark the right-hand glow is neon cyan, lighting the teal page. */
   .dark .ambient {
     background:
-      radial-gradient(60% 55% at 12% 0%, oklch(0.6 0.18 40 / 0.22) 0%, transparent 70%),
-      radial-gradient(50% 45% at 92% 4%, oklch(0.5 0.2 295 / 0.22) 0%, transparent 70%);
+      radial-gradient(55% 50% at 10% 0%, oklch(0.6 0.18 40 / 0.18) 0%, transparent 70%),
+      radial-gradient(65% 55% at 85% 0%, oklch(0.78 0.15 195 / 0.24) 0%, transparent 72%);
   }
 }
 
