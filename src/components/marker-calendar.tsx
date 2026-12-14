@@ -133,7 +133,7 @@ function makeDayButton(monthKey: string, selectHref: boolean) {
         className={cn(
           "inline-flex h-8 w-8 items-center justify-center rounded-full text-sm font-medium tabular-nums leading-none sm:h-9 sm:w-9 sm:text-base",
           modifiers.today
-            ? "bg-foreground text-background"
+            ? "bg-grad-primary text-primary-foreground shadow-glow"
             : selected
               ? "text-primary"
               : dim

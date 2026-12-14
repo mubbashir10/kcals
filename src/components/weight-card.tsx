@@ -81,7 +81,7 @@ export function WeightCard({ latest, delta7dKg, units, timezone }: WeightCardPro
 
   return (
     <>
-      <Card className="group relative gap-0 rounded-3xl border-border/60 p-5 shadow-card-lg transition-colors hover:bg-accent/20">
+      <Card className="vivid vivid-weight group relative gap-0 rounded-3xl p-5 ring-0 transition-[filter] hover:brightness-105">
         <AppLink
           href="/weight"
           aria-label="View weight history"
@@ -178,7 +178,7 @@ export function WeightCard({ latest, delta7dKg, units, timezone }: WeightCardPro
                   className={
                     "inline-flex items-center gap-1 text-xs font-medium tabular-nums " +
                     (deltaDisplay.direction === "down"
-                      ? "text-accent-foreground"
+                      ? "text-success"
                       : deltaDisplay.direction === "up"
                       ? "text-destructive"
                       : "text-muted-foreground")

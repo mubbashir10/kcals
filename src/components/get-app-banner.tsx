@@ -64,7 +64,7 @@ export function GetAppBanner() {
         </div>
         <a
           href="/install"
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-gradient-to-b from-lime-400 to-emerald-500 px-3 py-1.5 text-[11px] font-semibold text-emerald-950 shadow-card transition-transform active:translate-y-px"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-grad-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground shadow-glow transition-transform active:translate-y-px"
         >
           <Download className="h-3 w-3" />
           Get app

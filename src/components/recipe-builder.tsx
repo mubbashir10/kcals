@@ -548,7 +548,7 @@ function IngredientSearch({
                         kcal/100g
                       </div>
                     </div>
-                    <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-foreground group-hover:text-background">
+                    <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-primary-foreground">
                       <Plus className="h-3.5 w-3.5" />
                     </div>
                   </div>
@@ -603,7 +603,7 @@ function AiIngredientRow({
             kcal/100g
           </div>
         </div>
-        <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-foreground group-hover:text-background">
+        <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-primary-foreground">
           {pending ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (

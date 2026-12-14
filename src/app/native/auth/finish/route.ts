@@ -60,11 +60,11 @@ export async function GET(req: NextRequest) {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Returning to kcals…</title>
     <style>
-      html,body{height:100%;margin:0;background:#051710;color:#e5e5e5;font-family:system-ui,-apple-system,sans-serif}
+      html,body{height:100%;margin:0;background:#12122b;color:#f4f3ff;font-family:system-ui,-apple-system,sans-serif}
       .wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.25rem;text-align:center;padding:2rem}
       .brand{font-size:2rem;font-weight:600;letter-spacing:-.02em;background:linear-gradient(to bottom,#a3e635,#10b981);-webkit-background-clip:text;background-clip:text;color:transparent}
       p{opacity:.6;font-size:.9rem;max-width:20rem;line-height:1.5}
-      .btn{display:inline-block;padding:.7rem 1.4rem;border-radius:999px;background:#10b981;color:#04120c;font-weight:600;text-decoration:none}
+      .btn{display:inline-block;padding:.7rem 1.4rem;border-radius:999px;background:linear-gradient(135deg,#ff7a2e,#f43f5e);color:#fff;font-weight:600;text-decoration:none}
     </style>
     <script>window.location.replace(${JSON.stringify(deepLink)});</script>
   </head>

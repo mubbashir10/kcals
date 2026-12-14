@@ -65,31 +65,55 @@ export function MacroStripe({
   );
 }
 
-// Names the grey slice so it doesn't read as a glitch, and so a food logged
-// without macros is noticeable rather than silently undercounted.
+// Names the grey slice so it doesn't read as a glitch, and says which food it
+// came from, so a food whose macros don't add up to its calories can be found
+// and fixed rather than silently undercounted.
 export function MacroGapNote({
   kcal,
   proteinG,
   carbsG,
   fatG,
+  foods = [],
   className,
-}: Nutrients & { className?: string }) {
+}: Nutrients & {
+  /** The foods behind the gap, from foodsMissingMacros. */
+  foods?: string[];
+  className?: string;
+}) {
   const shares = macroShares({ kcal, proteinG, carbsG, fatG });
   const unknownKcal = Math.round((shares?.unknown ?? 0) * kcal);
   if (unknownKcal <= 0) return null;
+  const amount = `${unknownKcal.toLocaleString()} kcal`;
   return (
     <p
       className={cn(
-        "flex items-center justify-center gap-1.5 text-xs text-muted-foreground",
+        "flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground",
         className
       )}
     >
       <span
         aria-hidden
-        className="h-2 w-2 rounded-full"
+        className="h-2 w-2 shrink-0 rounded-full"
         style={{ backgroundColor: metricColor.unknownMacro }}
       />
-      {unknownKcal.toLocaleString()} kcal logged without macros
+      <span>
+        {foods.length === 0 ? (
+          `${amount} logged without macros`
+        ) : (
+          <>
+            {amount} in{" "}
+            <span className="font-medium text-foreground">{foods[0]}</span>
+            {foods.length === 2 && (
+              <>
+                {" "}and{" "}
+                <span className="font-medium text-foreground">{foods[1]}</span>
+              </>
+            )}
+            {foods.length > 2 && ` and ${foods.length - 1} other foods`} have
+            no macros
+          </>
+        )}
+      </span>
     </p>
   );
 }

@@ -203,7 +203,7 @@ export function GoalSettings({ initial, unitsLabel }: Props) {
                   className={cn(
                     "flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left transition-all",
                     active
-                      ? "bg-foreground text-background"
+                      ? "bg-grad-primary text-primary-foreground shadow-glow"
                       : "text-foreground/80 hover:bg-accent/40 hover:text-foreground"
                   )}
                 >
@@ -548,7 +548,7 @@ function MacroRow({
                 className={cn(
                   "min-w-0 flex-1 rounded-full px-3 py-1.5 text-[11px] font-medium capitalize transition-all sm:flex-none",
                   active
-                    ? "bg-foreground text-background"
+                    ? "bg-grad-primary text-primary-foreground shadow-glow"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >

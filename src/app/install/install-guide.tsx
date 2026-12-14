@@ -42,7 +42,7 @@ export function InstallGuide() {
       <div className="space-y-6">
         <a
           href="/download"
-          className="inline-flex h-12 w-full items-center justify-center gap-2.5 rounded-full bg-gradient-to-b from-lime-400 to-emerald-500 text-sm font-semibold text-emerald-950 shadow-card-lg transition-transform active:translate-y-px"
+          className="inline-flex h-12 w-full items-center justify-center gap-2.5 rounded-full bg-grad-primary text-sm font-semibold text-primary-foreground shadow-glow transition-transform active:translate-y-px"
         >
           <Download className="h-4 w-4" />
           Download for Android
@@ -75,7 +75,7 @@ export function InstallGuide() {
     return (
       <div className="space-y-5">
         <div className="flex items-center gap-2 text-sm font-medium">
-          <Smartphone className="h-4 w-4 text-emerald-500" />
+          <Smartphone className="h-4 w-4 text-primary" />
           Add kcals to your Home Screen
         </div>
         <p className="text-xs text-muted-foreground">

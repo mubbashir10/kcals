@@ -157,7 +157,7 @@ function SortableItem({
         // reads as "this is the one I'm moving" without needing
         // transforms/shadows that mangle the content.
         isDragging &&
-          "z-10 rounded-3xl ring-2 ring-emerald-400/70 ring-offset-4 ring-offset-background",
+          "z-10 rounded-3xl ring-2 ring-primary/70 ring-offset-4 ring-offset-background",
         // Siblings stay still — no blur, just slightly dimmed so they
         // recede.
         anyDragging &&

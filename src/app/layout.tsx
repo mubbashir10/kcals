@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense, ViewTransition } from "react";
-import { Fraunces, Geist, Geist_Mono } from "next/font/google";
+import { Bricolage_Grotesque, Figtree, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import {
   THEME_BOOT_SCRIPT,
@@ -15,8 +15,10 @@ import { GetAppBanner } from "@/components/get-app-banner";
 import { TimezoneSync } from "@/components/timezone-sync";
 import { getSiteUrl } from "@/lib/site";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+// Text: a friendly geometric sans that stays clear at the small sizes the
+// food rows and captions run at.
+const figtree = Figtree({
+  variable: "--font-body",
   subsets: ["latin"],
 });
 
@@ -27,12 +29,12 @@ const geistMono = Geist_Mono({
   preload: false,
 });
 
-// Numbers and headings. SOFT is what gives it the rounded, food-packaging cut.
-// Adding opsz would double this file for a difference you can barely see.
-const fraunces = Fraunces({
+// Numbers and headings. opsz is what lets one file be tight and punchy at the
+// ring's size and still open at a card title's.
+const bricolage = Bricolage_Grotesque({
   variable: "--font-display",
   subsets: ["latin"],
-  axes: ["SOFT"],
+  axes: ["opsz"],
 });
 
 // Public URL used by social-card crawlers (Slack, iMessage, Twitter, etc.)
@@ -92,8 +94,9 @@ export const metadata: Metadata = {
 
 export const viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f5f8f2" },
-    { media: "(prefers-color-scheme: dark)", color: "#051710" },
+    // The theme's --background in each mode (see globals.css).
+    { media: "(prefers-color-scheme: light)", color: "#f5f4fb" },
+    { media: "(prefers-color-scheme: dark)", color: "#12122b" },
   ],
   width: "device-width",
   initialScale: 1,
@@ -110,7 +113,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} ${fraunces.variable} h-full antialiased`}
+      className={`${figtree.variable} ${geistMono.variable} ${bricolage.variable} h-full antialiased`}
     >
       <head>
         {/* Blocks paint until the theme class is on <html> — prevents

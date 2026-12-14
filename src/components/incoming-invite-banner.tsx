@@ -36,12 +36,12 @@ export function IncomingInviteBanner({
     "?";
 
   return (
-    <Card className="flex items-center gap-3 rounded-2xl border-emerald-500/30 bg-emerald-500/[0.04] px-4 py-3 shadow-card">
-      <Avatar className="h-9 w-9 ring-1 ring-emerald-500/30">
+    <Card className="flex items-center gap-3 rounded-2xl border-primary/30 bg-accent/60 px-4 py-3 shadow-card">
+      <Avatar className="h-9 w-9 ring-1 ring-primary/30">
         {invite.inviterImage && (
           <AvatarImage src={invite.inviterImage} referrerPolicy="no-referrer" />
         )}
-        <AvatarFallback className="bg-emerald-500/15 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+        <AvatarFallback className="bg-accent text-sm font-semibold text-accent-foreground">
           {initial}
         </AvatarFallback>
       </Avatar>
@@ -58,7 +58,6 @@ export function IncomingInviteBanner({
         size="sm"
         onClick={() => startTransition(() => acceptFriendInvite(invite.token).then(() => {}))}
         disabled={pending}
-        className="bg-emerald-500 text-white hover:bg-emerald-500/90"
       >
         <Check className="h-3.5 w-3.5" />
         Accept

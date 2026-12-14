@@ -80,7 +80,7 @@ function FriendRow({ friend }: { friend: FriendSummary }) {
         <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
           {friend.goalKcal && (
             <div
-              className="h-full rounded-full bg-gradient-to-r from-lime-400 to-emerald-500 transition-[width] duration-700 ease-out"
+              className="h-full rounded-full bg-grad-primary transition-[width] duration-700 ease-out"
               style={{ width: `${pct}%` }}
             />
           )}

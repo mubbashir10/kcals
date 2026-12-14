@@ -77,7 +77,7 @@ export function NavProgress() {
     >
       <div
         className={
-          "h-full bg-gradient-to-r from-lime-400 to-emerald-500 " +
+          "h-full bg-grad-primary " +
           (phase === "loading"
             ? "animate-[nav-progress-creep_8s_ease-out_forwards]"
             : "w-full opacity-0 transition-opacity duration-150")

@@ -46,8 +46,8 @@ export function DescribeMealButton({ dayKey }: { dayKey?: string | null }) {
       aria-label="Describe a meal"
       title="Describe a meal"
       className={cn(
-        buttonVariants({ variant: "secondary", size: "lg" }),
-        "pointer-events-auto h-12 w-12 shrink-0 rounded-full border border-border p-0 shadow-card-lg"
+        buttonVariants({ variant: "outline", size: "lg" }),
+        "pointer-events-auto h-12 w-12 shrink-0 rounded-full bg-card p-0 text-primary shadow-card-lg dark:bg-card"
       )}
     >
       <Sparkles className="h-5 w-5" />

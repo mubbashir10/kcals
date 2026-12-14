@@ -105,6 +105,18 @@ export type MacroShares = Record<Macro | "unknown", number>;
  * rather than quietly stretching the macros to fill the total. Small gaps are
  * just label rounding, so under 5% the macros share everything between them.
  */
+// The foods behind the grey slice: each one whose protein, carbs and fat fall
+// short of its calories by more than the margin macroShares allows a whole day.
+// Names only, each once, in the order given.
+export function foodsMissingMacros(
+  foods: ({ name: string } & Parameters<typeof macroShares>[0])[]
+): string[] {
+  const names = foods
+    .filter((food) => (macroShares(food)?.unknown ?? 0) > 0)
+    .map((food) => food.name);
+  return [...new Set(names)];
+}
+
 export function macroShares({
   kcal,
   proteinG,

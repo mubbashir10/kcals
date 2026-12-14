@@ -73,8 +73,8 @@ export function AppUpdate() {
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]">
-      <div className="pointer-events-auto mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-emerald-500/30 bg-card/95 px-4 py-2.5 shadow-card-lg backdrop-blur">
-        <ArrowUpCircle className="h-5 w-5 shrink-0 text-emerald-500" />
+      <div className="pointer-events-auto mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-primary/30 bg-card/95 px-4 py-2.5 shadow-card-lg backdrop-blur">
+        <ArrowUpCircle className="h-5 w-5 shrink-0 text-primary" />
         <div className="min-w-0 flex-1 text-xs leading-tight">
           <p className="font-medium">Update available</p>
           <p className="truncate text-muted-foreground">
@@ -84,7 +84,7 @@ export function AppUpdate() {
         <button
           type="button"
           onClick={update}
-          className="inline-flex shrink-0 items-center rounded-full bg-gradient-to-b from-lime-400 to-emerald-500 px-3.5 py-1.5 text-[11px] font-semibold text-emerald-950 shadow-card transition-transform active:translate-y-px"
+          className="inline-flex shrink-0 items-center rounded-full bg-grad-primary px-3.5 py-1.5 text-[11px] font-semibold text-primary-foreground shadow-glow transition-transform active:translate-y-px"
         >
           Update
         </button>

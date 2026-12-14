@@ -50,7 +50,7 @@ export function WeekStrip({
             <div
               key={key}
               aria-hidden
-              className={cn(base, "text-muted-foreground/30")}
+              className={cn(base, "text-muted-foreground/55")}
             >
               <span className="text-[11px] font-medium">
                 {label}

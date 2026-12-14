@@ -138,7 +138,7 @@ export default async function AcceptInvitePage({
             </AppLink>
             <Button
               type="submit"
-              className="h-9 flex-1 rounded-full bg-emerald-500 text-white hover:bg-emerald-500/90"
+              className="h-9 flex-1 rounded-full"
             >
               <Check className="h-3.5 w-3.5" />
               Accept
@@ -164,7 +164,7 @@ function Message({ title, body }: { title: string; body: string }) {
           <AppLink
             href="/"
             direction="back"
-            className="mt-6 inline-flex h-9 items-center justify-center rounded-full bg-foreground px-5 text-sm font-medium text-background transition-opacity hover:opacity-90"
+            className="mt-6 inline-flex h-9 items-center justify-center rounded-full bg-grad-primary px-5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90"
           >
             Go home
           </AppLink>

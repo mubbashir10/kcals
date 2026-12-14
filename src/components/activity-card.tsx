@@ -87,7 +87,7 @@ export function ActivityCard({
 
   return (
     <>
-      <Card className="gap-0 rounded-3xl border-border/60 p-5 shadow-card-lg">
+      <Card className="vivid vivid-activity gap-0 rounded-3xl p-5 ring-0">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Activity className={ICON} style={{ color: metricColor.activity }} />

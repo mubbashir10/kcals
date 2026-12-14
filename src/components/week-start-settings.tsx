@@ -59,7 +59,7 @@ export function WeekStartSettings({ initial }: { initial: number }) {
               className={cn(
                 "flex-1 rounded-lg py-1.5 text-[11px] font-medium tabular-nums transition-all",
                 active
-                  ? "bg-foreground text-background shadow-card"
+                  ? "bg-grad-primary text-primary-foreground shadow-glow"
                   : "bg-muted text-muted-foreground hover:text-foreground"
               )}
             >

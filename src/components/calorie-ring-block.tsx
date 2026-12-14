@@ -61,6 +61,7 @@ export function CalorieRingBlock({
   goalType,
   kcalOffset,
   macros,
+  gapFoods,
 }: {
   consumed: number;
   goal: number;
@@ -74,6 +75,8 @@ export function CalorieRingBlock({
   /** Signed kcal offset applied to TDEE for the effective target (negative = deficit). */
   kcalOffset: number;
   macros: MacroGrams;
+  /** Foods whose macros don't cover their calories, named under the ring. */
+  gapFoods: string[];
 }) {
   const [mode, setMode] = useState<CalorieDisplayMode>(initialMode);
   const [, startTransition] = useTransition();
@@ -135,7 +138,12 @@ export function CalorieRingBlock({
         </div>
       )}
 
-      <MacroGapNote kcal={consumed} {...macros} className="mt-2" />
+      <MacroGapNote
+        kcal={consumed}
+        {...macros}
+        foods={gapFoods}
+        className="mt-2"
+      />
     </div>
   );
 }

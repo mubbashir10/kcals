@@ -325,7 +325,7 @@ export function MealCard({
           <DropdownMenu>
             <DropdownMenuTrigger
               disabled={selectedIds.size === 0 || pending}
-              className="inline-flex h-9 items-center justify-center gap-1 rounded-full bg-foreground px-4 text-xs font-medium text-background outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40"
+              className="inline-flex h-9 items-center justify-center gap-1 rounded-full bg-grad-primary px-4 text-xs font-medium text-primary-foreground outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40"
             >
               Actions
               <ChevronDown className="h-3.5 w-3.5" />
@@ -425,7 +425,7 @@ function Checkbox({ checked }: { checked: boolean }) {
       className={cn(
         "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
         checked
-          ? "border-foreground bg-foreground text-background"
+          ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
           : "border-border/70"
       )}
     >

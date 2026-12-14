@@ -233,7 +233,7 @@ function DeltaCard({
         ) : (
           <>
             {direction === "down" && (
-              <TrendingDown className="h-3.5 w-3.5 text-accent-foreground" />
+              <TrendingDown className="h-3.5 w-3.5 text-success" />
             )}
             {direction === "up" && (
               <TrendingUp className="h-3.5 w-3.5 text-destructive" />
@@ -245,7 +245,7 @@ function DeltaCard({
               className={
                 "text-base font-semibold tabular-nums tracking-tight " +
                 (direction === "down"
-                  ? "text-accent-foreground"
+                  ? "text-success"
                   : direction === "up"
                   ? "text-destructive"
                   : "text-muted-foreground")

@@ -36,6 +36,7 @@ export function DayHero({
   kcalOffset,
   initialMode,
   macros,
+  gapFoods,
   macroGoals,
   weekSummary,
   units,
@@ -51,13 +52,14 @@ export function DayHero({
   kcalOffset: number;
   initialMode: CalorieDisplayMode;
   macros: { protein: number; carbs: number; fat: number };
+  gapFoods: string[];
   macroGoals: MacroGoals;
   weekSummary: WeekSummary | null;
   units: Units;
 }) {
   return (
     <Card className="gap-0 overflow-hidden rounded-3xl border-border/60 py-0 shadow-card-lg">
-      <div className="border-b border-border/60 bg-primary/[0.07] px-3 pb-3 pt-3 sm:px-4">
+      <div className="vivid px-3 pb-3.5 pt-3 sm:px-4">
         <div className="mb-2.5 flex items-center justify-between gap-3 px-1">
           <WeekSummaryLine summary={weekSummary} units={units} />
           {/* The strip is quick access to this week; the calendar opens the
@@ -91,6 +93,7 @@ export function DayHero({
             carbsG: macros.carbs,
             fatG: macros.fat,
           }}
+          gapFoods={gapFoods}
         />
       </div>
 

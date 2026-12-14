@@ -1056,7 +1056,7 @@ function GroupCard({
                     className={cn(
                       "inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-all",
                       active
-                        ? "border-foreground bg-foreground text-background"
+                        ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
                         : m.id == null
                           ? "border-dashed border-border bg-transparent text-foreground/80 hover:border-foreground/40"
                           : "border-border/60 bg-card text-foreground/80 hover:border-border"
@@ -1080,7 +1080,7 @@ function GroupCard({
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-all",
                   group.targetKey === "new"
-                    ? "border-foreground bg-foreground text-background"
+                    ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
                     : "border-dashed border-border bg-transparent text-foreground/80 hover:border-foreground/40"
                 )}
               >

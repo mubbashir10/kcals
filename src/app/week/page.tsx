@@ -242,7 +242,7 @@ function DayRow({ day, goalType }: { day: WeekDay; goalType: GoalType }) {
 function VerdictIcon({ tone }: { tone: Verdict["tone"] }) {
   const cls = "h-4 w-4 shrink-0";
   if (tone === "down")
-    return <TrendingDown className={`${cls} text-accent-foreground`} />;
+    return <TrendingDown className={`${cls} text-success`} />;
   if (tone === "up")
     return <TrendingUp className={`${cls} text-destructive`} />;
   return <Minus className={`${cls} text-muted-foreground`} />;

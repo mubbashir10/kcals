@@ -424,7 +424,7 @@ function MealTargetPicker({
               className={cn(
                 "inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all",
                 active
-                  ? "border-foreground bg-foreground text-background"
+                  ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
                   : "border-border/60 bg-card text-foreground/80 hover:border-border hover:text-foreground"
               )}
             >
@@ -452,7 +452,7 @@ function MealTargetPicker({
           className={cn(
             "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all",
             isNew
-              ? "border-foreground bg-foreground text-background"
+              ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
               : "border-dashed border-border bg-transparent text-foreground/80 hover:border-foreground/40 hover:text-foreground"
           )}
         >
@@ -550,7 +550,7 @@ function ResultRow({
               kcal/100g
             </div>
           </div>
-          <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-foreground group-hover:text-background">
+          <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-primary-foreground">
             <Plus className="h-3.5 w-3.5" />
           </div>
         </div>
@@ -679,7 +679,7 @@ function AiResultRow({
             kcal/100g
           </div>
         </div>
-        <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-foreground group-hover:text-background">
+        <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-primary-foreground">
           {pending ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (

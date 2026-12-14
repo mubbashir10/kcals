@@ -33,7 +33,7 @@ export function ThemeSettings() {
               className={cn(
                 "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-[11px] font-medium transition-all",
                 active
-                  ? "bg-foreground text-background shadow-card"
+                  ? "bg-grad-primary text-primary-foreground shadow-glow"
                   : "bg-muted text-muted-foreground hover:text-foreground"
               )}
             >

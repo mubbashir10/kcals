@@ -154,7 +154,7 @@ function WeightHistoryRow({
               <div
                 className={cn(
                   "text-[10px] font-medium tabular-nums",
-                  delta < 0 ? "text-accent-foreground" : "text-destructive"
+                  delta < 0 ? "text-success" : "text-destructive"
                 )}
               >
                 {delta < 0 ? "−" : "+"}

@@ -109,7 +109,7 @@ function CaloriesHistoryRow({
               <div
                 className={cn(
                   "text-[10px] font-medium tabular-nums",
-                  overGoal ? "text-destructive" : "text-accent-foreground"
+                  overGoal ? "text-destructive" : "text-success"
                 )}
               >
                 {overGoal ? "+" : "−"}
