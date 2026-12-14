@@ -1,10 +1,17 @@
+import { FLAME_PATH } from "@/lib/brand";
 import { cn } from "@/lib/utils";
 
-// kcals mark — rendered from /public/logo.svg, the single source of truth
-// shared with the favicon (wired via metadata.icons in app/layout.tsx).
+// kcals mark — the flame, inline so it fills with the text colour: ink on the
+// light theme, near-white on the dark one. Pass a text-* class to recolour it.
 export function Logo({ className }: { className?: string }) {
   return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img src="/logo.svg" alt="kcals" className={cn("shrink-0", className)} />
+    <svg
+      viewBox="0 0 26 26"
+      role="img"
+      aria-label="kcals"
+      className={cn("shrink-0 text-foreground", className)}
+    >
+      <path d={FLAME_PATH} fill="currentColor" />
+    </svg>
   );
 }

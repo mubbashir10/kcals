@@ -6,7 +6,7 @@ export function BrandHeader({ children }: { children: React.ReactNode }) {
     <div className="mx-auto flex h-14 w-full max-w-2xl items-center justify-between px-5 sm:px-6 lg:max-w-5xl">
       <div className="flex items-center">
         <Logo className="h-9 w-9" />
-        <span className="translate-y-[3px] bg-gradient-to-b from-lime-400 to-emerald-500 bg-clip-text font-heading text-[1.65rem] font-semibold leading-none tracking-tight text-transparent">
+        <span className="translate-y-[3px] font-heading text-[1.65rem] font-semibold leading-none tracking-tight text-foreground">
           kcals
         </span>
       </div>

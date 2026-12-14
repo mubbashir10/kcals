@@ -21,21 +21,11 @@ export default async function SignInPage({
         aria-hidden
         className="ambient pointer-events-none absolute inset-x-0 top-0 -z-10 h-[640px]"
       />
-      <div
-        aria-hidden
-        className="pointer-events-none absolute inset-0 -z-10 [background:radial-gradient(circle_at_50%_120%,oklch(0.9_0.14_145_/_0.18),transparent_55%)]"
-      />
 
       <main className="mx-auto flex w-full max-w-sm flex-1 flex-col items-center justify-center px-6 py-16">
         <div className="mb-10 flex flex-col items-center text-center">
-          <div className="relative mb-5">
-            <div
-              aria-hidden
-              className="absolute inset-0 -z-10 rounded-full bg-emerald-400/30 blur-2xl"
-            />
-            <Logo className="h-16 w-16 drop-shadow-[0_8px_24px_oklch(0.7_0.18_145_/_0.35)]" />
-          </div>
-          <h1 className="font-heading bg-gradient-to-b from-lime-400 to-emerald-500 bg-clip-text text-4xl font-semibold leading-none tracking-tight text-transparent">
+          <Logo className="mb-5 h-16 w-16" />
+          <h1 className="font-heading text-4xl font-semibold leading-none tracking-tight">
             kcals
           </h1>
           <p className="mt-3 max-w-[20rem] text-sm leading-relaxed text-muted-foreground">
@@ -46,7 +36,7 @@ export default async function SignInPage({
         <Card className="relative w-full overflow-hidden rounded-2xl border-border/60 p-6 shadow-card-lg">
           <div
             aria-hidden
-            className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-emerald-400/60 to-transparent"
+            className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-primary/60 to-transparent"
           />
 
           <h2 className="text-base font-semibold tracking-tight">Sign in</h2>
@@ -82,7 +72,7 @@ export default async function SignInPage({
 
         <a
           href="/install"
-          className="mt-6 text-xs font-medium text-emerald-500 transition-colors hover:text-emerald-400"
+          className="mt-6 text-xs font-medium text-primary transition-colors hover:text-primary/80"
         >
           Get the Android app →
         </a>

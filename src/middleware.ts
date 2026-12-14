@@ -46,6 +46,6 @@ export const config = {
   // token instead of a cookie and check it themselves (see src/lib/oauth.ts);
   // only the human-facing /oauth/authorize consent page stays behind sign-in.
   matcher: [
-    "/((?!api/auth|api/app-version|api/mcp|api/oauth/|native/auth/|install|download|_next/static|_next/image|favicon.ico|icon|apple-icon|logo.svg|manifest.webmanifest|screenshot-|\\.well-known|sw.js|opengraph-image|twitter-image|robots.txt|sitemap.xml).*)",
+    "/((?!api/auth|api/app-version|api/mcp|api/oauth/|native/auth/|install|download|_next/static|_next/image|favicon.ico|icon|apple-icon|manifest.webmanifest|screenshot-|\\.well-known|sw.js|opengraph-image|twitter-image|robots.txt|sitemap.xml).*)",
   ],
 };
