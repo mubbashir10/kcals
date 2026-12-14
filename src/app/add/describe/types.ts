@@ -21,6 +21,19 @@ export type AiFoodOrigin = Pick<
   "aiModel" | "aiSources" | "servingSizeG" | "servingLabel"
 >;
 
+/** Set on an item whose food the user picked themselves on the review
+ *  screen: the words to remember the pick under, and what the memory's
+ *  snapshot needs that the diary row doesn't. */
+export type RememberPick = {
+  query: string;
+  brand: string | null;
+  dataType: string;
+  servingSizeG: number | null;
+  servingLabel: string | null;
+  /** A friend's recipe, which `recipeId` never carries. */
+  friendRecipeId: number | null;
+};
+
 export type DescribedItem = {
   /** Source pointer: positive USDA id, -customFoodId, or null for rows
    *  that are only ever snapshots (local reference, recipes, diary
@@ -39,6 +52,7 @@ export type DescribedItem = {
   per100g: Nutrients;
   /** Set when this food isn't in the library yet and must be saved first. */
   ai: AiFoodOrigin | null;
+  remember: RememberPick | null;
 };
 
 export type DescribedMeal = {

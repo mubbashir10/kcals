@@ -5,7 +5,12 @@
 // its own transaction, so it needs these checks without the actions'
 // one-write-per-call shape.
 
-import { clampMacroG, MAX_MACRO_PER_100G } from "@/lib/nutrition";
+import {
+  clampMacroG,
+  MAX_MACRO_PER_100G,
+  type Nutrients,
+  type Per100Basis,
+} from "@/lib/nutrition";
 import { persistableFdcId, round1 } from "@/lib/utils";
 
 /** Recipe ingredients are stored per 100 g, so macros cap at 100 g. */
@@ -57,6 +62,18 @@ export function validateRecipeMeta(input: RecipeMetaInput): RecipeMetaInput {
   return { name, totalWeightG, servings };
 }
 
+/** A food's per-100 g numbers as a snapshot stores them (a recipe
+ *  ingredient, a remembered food), or null when no food has them. */
+export function per100Snapshot(n: Nutrients): Per100Basis | null {
+  if (!Number.isFinite(n.kcal) || n.kcal < 0 || n.kcal > 1000) return null;
+  return {
+    per100Kcal: round1(n.kcal),
+    per100ProteinG: clampMacroPer100(n.proteinG),
+    per100CarbsG: clampMacroPer100(n.carbsG),
+    per100FatG: clampMacroPer100(n.fatG),
+  };
+}
+
 export function validateRecipeIngredient(
   input: RecipeIngredientInput
 ): RecipeIngredientInput {
@@ -69,19 +86,20 @@ export function validateRecipeIngredient(
   ) {
     throw new Error("Invalid ingredient grams");
   }
-  if (!Number.isFinite(input.per100Kcal) || input.per100Kcal < 0 || input.per100Kcal > 1000) {
-    throw new Error("Invalid kcal/100g");
-  }
+  const per100 = per100Snapshot({
+    kcal: input.per100Kcal,
+    proteinG: input.per100ProteinG,
+    carbsG: input.per100CarbsG,
+    fatG: input.per100FatG,
+  });
+  if (!per100) throw new Error("Invalid kcal/100g");
   return {
     // Synthetic display-only ids (local "Reference" rows) fall below int4's
     // minimum and would throw on insert — keep only real, storable refs.
     fdcId: persistableFdcId(input.fdcId),
     name,
     brand: input.brand?.trim() || null,
-    per100Kcal: round1(input.per100Kcal),
-    per100ProteinG: clampMacroPer100(input.per100ProteinG),
-    per100CarbsG: clampMacroPer100(input.per100CarbsG),
-    per100FatG: clampMacroPer100(input.per100FatG),
+    ...per100,
     grams: round1(input.grams),
   };
 }

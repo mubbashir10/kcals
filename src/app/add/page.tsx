@@ -1,9 +1,8 @@
 import { db } from "@/lib/db";
 import { requireProfile } from "@/lib/session";
-import { areFriends } from "@/lib/friends";
 import { AddFoodClient, type MealOption } from "./add-food-client";
 import type { SearchFood } from "@/lib/use-food-search";
-import { computeRecipeTotals } from "@/lib/recipe-totals";
+import { visibleRecipeResult } from "@/lib/food-search";
 import {
   autoMealNameInTz,
   dayKeyInTz,
@@ -16,10 +15,6 @@ export const dynamic = "force-dynamic";
 
 const MEAL_JOIN_WINDOW_MS = 2 * 60 * 60 * 1000;
 const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-// Mirrors the synthetic recipe id the search API emits (see
-// /api/foods/search). Only used here as a stable React key — logging a
-// recipe keys off `recipeId`, not this.
-const RECIPE_FDC_OFFSET = -1_000_000_000;
 
 // Build the preselected food for an "Add to meal" deep-link (?recipeId= or
 // ?customFoodId=), so the portion sheet opens straight away. Returns null
@@ -29,41 +24,9 @@ async function loadPreselected(
   recipeId: number | null,
   customFoodId: number | null
 ): Promise<SearchFood | null> {
-  if (recipeId != null) {
-    const recipe = await db.recipe.findUnique({
-      where: { id: recipeId },
-      include: {
-        ingredients: true,
-        user: { select: { name: true, email: true } },
-      },
-    });
-    if (!recipe) return null;
-    // Own recipe → link back via recipeId. A friend's recipe → allowed if
-    // confirmed friends, but logged as a snapshot (ownerName, no recipeId).
-    const isOwn = recipe.userId === userId;
-    if (!isOwn && !(await areFriends(userId, recipe.userId))) return null;
-    const ownerName = isOwn
-      ? undefined
-      : recipe.user.name ?? recipe.user.email.split("@")[0];
-    const t = computeRecipeTotals(recipe);
-    const servingG =
-      t.servingG ?? (t.effectiveTotalWeightG > 0 ? t.effectiveTotalWeightG : null);
-    return {
-      fdcId: RECIPE_FDC_OFFSET - recipe.id,
-      ...(isOwn ? { recipeId: recipe.id } : { ownerName }),
-      name: recipe.name,
-      brand: null,
-      dataType: "Recipe",
-      per100g: {
-        kcal: t.per100Kcal,
-        proteinG: t.per100ProteinG,
-        carbsG: t.per100CarbsG,
-        fatG: t.per100FatG,
-      },
-      servingSizeG: servingG,
-      servingLabel: servingG != null ? "1 serving" : null,
-    };
-  }
+  // Own recipe → link back via recipeId. A friend's recipe → allowed if
+  // confirmed friends, but logged as a snapshot (ownerName, no recipeId).
+  if (recipeId != null) return visibleRecipeResult(userId, recipeId);
   if (customFoodId != null) {
     const c = await db.customFood.findUnique({ where: { id: customFoodId } });
     if (!c) return null;

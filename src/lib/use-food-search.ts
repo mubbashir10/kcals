@@ -20,6 +20,8 @@ export type SearchFood = {
   /** Set on a friend's recipe (read-only) — the owner's display name.
    *  Friend recipes carry no recipeId; they're logged as a snapshot. */
   ownerName?: string;
+  /** A friend's recipe's own id, which only food memory uses. */
+  friendRecipeId?: number;
   aiModel?: string;
   aiSources?: string[];
   aiConfidence?: "low" | "medium" | "high";

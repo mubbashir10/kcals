@@ -17,6 +17,7 @@ import { WeekStartSettings } from "@/components/week-start-settings";
 import { WidgetsSettings } from "@/components/widgets-settings";
 import { DefaultMealsSettings } from "@/components/default-meals-settings";
 import { HealthConnectSettings } from "@/components/health-connect-settings";
+import { FoodMemorySettings } from "@/components/food-memory-settings";
 import { VersionBadge } from "@/components/version-badge";
 import { listDefaultMeals } from "@/app/actions/default-meals";
 
@@ -24,12 +25,17 @@ export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   const { userId, profile } = await requireProfile();
-  const [defaultMeals, grants, requestHeaders] = await Promise.all([
+  const [defaultMeals, grants, memories, requestHeaders] = await Promise.all([
     listDefaultMeals(),
     db.oAuthGrant.findMany({
       where: { userId, refreshExpiresAt: { gt: new Date() } },
       orderBy: { lastUsedAt: "desc" },
       select: { id: true, clientName: true, lastUsedAt: true },
+    }),
+    db.foodMemory.findMany({
+      where: { userId },
+      orderBy: { updatedAt: "desc" },
+      select: { id: true, phrase: true, name: true, recipe: { select: { name: true } } },
     }),
     headers(),
   ]);
@@ -74,6 +80,13 @@ export default async function SettingsPage() {
           </Card>
           <DefaultMealsSettings initial={defaultMeals} />
           <HealthConnectSettings enabled={profile.healthSync} />
+          <FoodMemorySettings
+            foods={memories.map((m) => ({
+              id: m.id,
+              phrase: m.phrase,
+              food: m.recipe?.name ?? m.name,
+            }))}
+          />
           <AssistantSettings
             mcpUrl={mcpResourceUrl(getRequestOrigin(requestHeaders))}
             connections={grants.map((g) => ({

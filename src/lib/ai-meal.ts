@@ -16,7 +16,9 @@
 //   2. matchParsedItem — bind each parsed item to an actual food row, by
 //      running the SAME search ladder the search box uses and letting the
 //      model pick from what came back. Only when the ladder is empty does
-//      it fall back to generateAiFood, i.e. to invented numbers.
+//      it fall back to generateAiFood, i.e. to invented numbers. A food the
+//      user picked for the same words before (lib/food-memory.ts) beats
+//      all of it.
 //
 // The user's own foods therefore win by construction: their diary history
 // and saved foods lead the ladder, so "peanut butter" resolves to the jar
@@ -30,6 +32,7 @@ import { z } from "zod";
 
 import { statedActivity } from "@/lib/activity-log";
 import { generateAiFood, type AiFoodResult } from "@/lib/ai-food";
+import { memoryKey, recallFood } from "@/lib/food-memory";
 import type { DayActivityInput } from "@/lib/daily-snapshot";
 import { searchFoodLadder, type FoodSearchResult } from "@/lib/food-search";
 import { dataTypeLabel, titleCase } from "@/lib/food-format";
@@ -372,6 +375,9 @@ export type ItemMatch = {
   /** Set only when the ladder came up empty-handed: invented numbers,
    *  badged as such, and saved to the food library only on confirm. */
   ai: AiFoodResult | null;
+  /** The pick is a food the user chose for these words before, offered
+   *  alone: nothing was searched for. */
+  remembered: boolean;
 };
 
 /** One line per candidate, dense enough that the model can tell a branded
@@ -407,16 +413,31 @@ export async function matchParsedItem(
   const bare = item.query.trim();
   const branded = item.brand ? `${item.brand} ${bare}`.trim() : bare;
 
+  // A food the user picked for these words before answers on its own: no
+  // search, no model. If it's wrong, the review dialog has a search box.
+  // A memory that can't be read just means matching the usual way.
+  const remembered = await recallFood(userId, memoryKey(item)).catch((err) => {
+    console.error("[ai-meal] recall failed", { query: bare }, err);
+    return null;
+  });
+  if (remembered) {
+    return { candidates: [remembered], matchIndex: 0, ai: null, remembered: true };
+  }
+
   let candidates = await searchFoodLadder(userId, branded);
   if (candidates.length === 0 && branded !== bare) {
     candidates = await searchFoodLadder(userId, bare);
   }
   candidates = candidates.slice(0, MATCH_CANDIDATES);
-
   if (candidates.length === 0) {
     // Nothing we hold matches. This is the same last resort the search box
     // falls back to, and it's the only path that produces made-up numbers.
-    return { candidates: [], matchIndex: null, ai: await generateAiFood(branded) };
+    return {
+      candidates: [],
+      matchIndex: null,
+      ai: await generateAiFood(branded),
+      remembered: false,
+    };
   }
 
   let matchIndex: number | null = null;
@@ -455,5 +476,5 @@ export async function matchParsedItem(
   // Only research nutrition when the ladder genuinely had no answer. An
   // unmatched item with candidates is a choice for the user, not a gap.
   const ai = matchIndex == null ? await generateAiFood(branded) : null;
-  return { candidates, matchIndex, ai };
+  return { candidates, matchIndex, ai, remembered: false };
 }

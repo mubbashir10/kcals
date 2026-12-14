@@ -37,6 +37,11 @@ export async function POST(req: Request) {
     console.error("[meals/resolve] failed", { query: item.query }, err);
     // The row is still usable — the client renders it unmatched and the
     // user picks a food by hand.
-    return NextResponse.json({ candidates: [], matchIndex: null, ai: null });
+    return NextResponse.json({
+      candidates: [],
+      matchIndex: null,
+      ai: null,
+      remembered: false,
+    });
   }
 }

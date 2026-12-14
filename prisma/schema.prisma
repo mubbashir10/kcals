@@ -51,6 +51,9 @@ model User {
   oauthCodes  OAuthCode[]
   oauthGrants OAuthGrant[]
 
+  // What "Describe a meal" has learned from this user's corrections
+  foodMemories FoodMemory[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -547,6 +550,8 @@ model Recipe {
   ingredients RecipeIngredient[]
   // Diary rows that were created by logging this recipe.
   foods       Food[]
+  // Words someone taught "Describe a meal" to read as this recipe.
+  memories    FoodMemory[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -626,4 +631,45 @@ model FriendInvite {
 
   @@index([inviterId])
   @@index([email])
+}
+
+// A food "Describe a meal" learned from a correction: when this user writes
+// `phrase`, they mean this food. Written when they save a review in which
+// they picked the match themselves; never typed in.
+//
+// A recipe (theirs or a friend's) is pointed at and re-read on use, so
+// edits to it carry through, and deleting it forgets the memory. Anything
+// else is a snapshot of the food as picked, the same way RecipeIngredient
+// keeps one, because its source (a diary row, a USDA or reference row)
+// may not be a table we can point at.
+model FoodMemory {
+  id     Int    @id @default(autoincrement())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // What they wrote, as lib/food-memory.ts's memoryKey() normalises it:
+  // "roti", "dawn multigrain bread".
+  phrase String
+
+  recipeId Int?
+  recipe   Recipe? @relation(fields: [recipeId], references: [id], onDelete: Cascade)
+
+  // The snapshot. fdcId is a storable source pointer (positive USDA id or
+  // -customFoodId), null when the food had none.
+  fdcId          Int?
+  name           String
+  brand          String?
+  dataType       String
+  per100Kcal     Float
+  per100ProteinG Float
+  per100CarbsG   Float
+  per100FatG     Float
+  servingSizeG   Float?
+  servingLabel   String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, phrase])
+  @@index([recipeId])
 }

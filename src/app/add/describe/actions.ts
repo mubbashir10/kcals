@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 
 import { upsertActivity } from "@/app/actions/activity";
 import { logWeight } from "@/app/actions/weight";
@@ -18,6 +19,7 @@ import {
 } from "@/lib/clock";
 import { getProfileTimezone } from "@/lib/clock.server";
 import { saveAiFood } from "@/lib/ai-food";
+import { rememberFoods } from "@/lib/food-memory";
 import {
   MAX_PARSED_ITEMS,
   MAX_PARSED_MEALS,
@@ -57,6 +59,9 @@ import type { DescribedItem, LogDescribedInput } from "./types";
  *
  * The weight and the recipes are checked before anything is written, so a
  * bad one can't leave the meals saved and the retry doubling them.
+ *
+ * Any food the user picked themselves is remembered for next time (see
+ * lib/food-memory.ts), last and best-effort.
  */
 export async function logDescribedMeals(
   input: LogDescribedInput
@@ -124,6 +129,10 @@ export async function logDescribedMeals(
     }));
 
   const mealItems = groups.flatMap((g) => g.items);
+  const allItems = [
+    ...mealItems,
+    ...recipes.flatMap((r) => r.items.map((i) => i.item)),
+  ];
 
   // Everything that only reads runs first, off the transaction and in
   // parallel: the two ownership checks, and the AI foods that need a
@@ -140,11 +149,14 @@ export async function logDescribedMeals(
       userId,
       mealItems.map((i) => i.recipeId)
     ),
-    saveAiFoods(userId, [
-      ...mealItems,
-      ...recipes.flatMap((r) => r.items.map((i) => i.item)),
-    ]),
+    saveAiFoods(userId, allItems),
   ]);
+  // Where a food's row points: a just-saved AI food now has a real library
+  // row, and synthetic display ids point nowhere.
+  const storedFdcId = (item: DescribedItem) => {
+    const savedId = savedAiIds.get(item);
+    return savedId != null ? -savedId : persistableFdcId(item.fdcId);
+  };
 
   // One transaction for the whole dump: a half-written breakfast is worse
   // than a failed one, and the retry is a single tap.
@@ -186,12 +198,10 @@ export async function logDescribedMeals(
             Math.max(0, round1(Number(item.grams) || 0))
           );
           const scaled = roundNutrients(scaleFrom100g(item.per100g, grams));
-          // A just-saved AI food now has a real library row to point at.
-          const savedId = savedAiIds.get(item);
 
           return {
             mealId,
-            fdcId: savedId != null ? -savedId : persistableFdcId(item.fdcId),
+            fdcId: storedFdcId(item),
             // A back-link is only valid for the user's own recipe; a
             // friend's is logged as a snapshot.
             recipeId:
@@ -222,15 +232,12 @@ export async function logDescribedMeals(
         select: { id: true },
       });
       await tx.recipeIngredient.createMany({
-        data: recipe.items.map(({ item, ingredient }, position) => {
-          const savedId = savedAiIds.get(item);
-          return {
-            ...ingredient,
-            fdcId: savedId != null ? -savedId : ingredient.fdcId,
-            recipeId: id,
-            position,
-          };
-        }),
+        data: recipe.items.map(({ item, ingredient }, position) => ({
+          ...ingredient,
+          fdcId: storedFdcId(item),
+          recipeId: id,
+          position,
+        })),
       });
       recipeIds.push(id);
     }
@@ -247,6 +254,36 @@ export async function logDescribedMeals(
         (activity) => activity && upsertActivity(dayKey, activity)
       ),
   ]);
+
+  // After the response, and never fatal: the save is done, and a pick that
+  // isn't remembered only costs the user a tap next time.
+  const picks = allItems.flatMap((item) => {
+    const r = item.remember;
+    if (!r) return [];
+    return [
+      {
+        query: r.query,
+        brand: r.brand,
+        food: {
+          fdcId: storedFdcId(item),
+          recipeId: item.recipeId ?? r.friendRecipeId,
+          name: foodNameOf(item),
+          brand: item.brand,
+          dataType: r.dataType,
+          per100g: item.per100g,
+          servingSizeG: r.servingSizeG,
+          servingLabel: r.servingLabel,
+        },
+      },
+    ];
+  });
+  if (picks.length > 0) {
+    after(() =>
+      rememberFoods(userId, picks).catch((err) =>
+        console.error("[describe] couldn't remember picks", err)
+      )
+    );
+  }
 
   revalidateDiary("/diary", "/add");
   if (recipeIds.length > 0) revalidatePath("/recipes");

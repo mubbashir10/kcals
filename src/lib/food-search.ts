@@ -5,8 +5,9 @@
 //
 // Server-side only (touches the DB, USDA and Open Food Facts).
 
+import type { CustomFood } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
-import { friendRecipesOf } from "@/lib/friends";
+import { areFriends, friendRecipesOf } from "@/lib/friends";
 import { searchLocalFoods } from "@/lib/local-foods";
 import { searchOpenFoodFacts } from "@/lib/openfoodfacts";
 import { computeRecipeTotals } from "@/lib/recipe-totals";
@@ -35,11 +36,104 @@ const RECENT_TAKE = 8;
 // Recipe rows are augmented with an explicit recipeId so the log path
 // knows to set Food.recipeId rather than treating the synthetic fdcId
 // as a USDA reference. A friend's recipe instead carries `ownerName` and
-// no recipeId — it's logged as a snapshot, not linked back to their row.
+// no recipeId — it's logged as a snapshot, not linked back to their row —
+// and its id in `friendRecipeId`, which nothing writes to the diary.
 export type FoodSearchResult = UsdaFood & {
   recipeId?: number;
   ownerName?: string;
+  friendRecipeId?: number;
 };
+
+// Map a recipe (own or a friend's) to the shared Food row shape.
+// per-100g is derived from ingredient snapshots + the recipe's
+// effective total weight. `ownerName` set → it's a friend's recipe:
+// read-only, logged as a snapshot (no recipeId link-back), and its id
+// rides in friendRecipeId instead, for "Describe a meal" to remember.
+export function recipeToResult(
+  r: {
+    id: number;
+    name: string;
+    totalWeightG: number | null;
+    servings: number | null;
+    createdAt: Date;
+    ingredients: Parameters<typeof computeRecipeTotals>[0]["ingredients"];
+  },
+  ownerName?: string
+): FoodSearchResult {
+  const totals = computeRecipeTotals(r);
+  // Default a recipe with no explicit `servings` to "1 serving = whole
+  // recipe" so logging it from /add lands one diary row of the full
+  // composed weight, instead of falling back to a 100g portion.
+  const defaultServingG =
+    totals.servingG ??
+    (totals.effectiveTotalWeightG > 0 ? totals.effectiveTotalWeightG : null);
+  return {
+    fdcId: RECIPE_FDC_OFFSET - r.id,
+    ...(ownerName ? { ownerName, friendRecipeId: r.id } : { recipeId: r.id }),
+    name: r.name,
+    brand: null,
+    dataType: "Recipe",
+    per100g: {
+      kcal: totals.per100Kcal,
+      proteinG: totals.per100ProteinG,
+      carbsG: totals.per100CarbsG,
+      fatG: totals.per100FatG,
+    },
+    servingSizeG: defaultServingG,
+    servingLabel: defaultServingG != null ? "1 serving" : null,
+    createdAtIso: r.createdAt.toISOString(),
+  };
+}
+
+/** A recipe as a search result, if this user may see it: their own, or a
+ *  confirmed friend's (logged as a snapshot). Null otherwise. */
+export async function visibleRecipeResult(
+  userId: string,
+  recipeId: number
+): Promise<FoodSearchResult | null> {
+  const recipe = await db.recipe.findUnique({
+    where: { id: recipeId },
+    include: {
+      ingredients: true,
+      user: { select: { name: true, email: true } },
+    },
+  });
+  if (!recipe) return null;
+  if (recipe.userId === userId) return recipeToResult(recipe);
+  if (!(await areFriends(userId, recipe.userId))) return null;
+  return recipeToResult(
+    recipe,
+    recipe.user.name ?? recipe.user.email.split("@")[0]
+  );
+}
+
+// A custom food in the same shape as a USDA result, so the UI renders one
+// row type. Negative fdcId so it never collides with a real USDA id, and
+// labelled by provenance:
+//   • "MyFood"  — a USER food this person saved themselves; ranked up
+//     near their own stuff (their "saved foods").
+//   • "Custom"  — a USER food someone else contributed (community).
+//   • "AI"      — any AI-generated row, regardless of who approved it,
+//     so the sparkles badge persists for everyone and these stay the
+//     last-resort tier.
+export function customFoodToResult(c: CustomFood, userId: string): UsdaFood {
+  return {
+    fdcId: -c.id,
+    name: c.name,
+    brand: c.brand,
+    dataType:
+      c.source === "AI" ? "AI" : c.createdById === userId ? "MyFood" : "Custom",
+    per100g: {
+      kcal: c.kcal,
+      proteinG: c.proteinG ?? 0,
+      carbsG: c.carbsG ?? 0,
+      fatG: c.fatG ?? 0,
+    },
+    servingSizeG: c.servingSizeG,
+    servingLabel: c.servingLabel,
+    createdAtIso: c.createdAt.toISOString(),
+  };
+}
 
 /**
  * Every source, ranked "closest to the user first": foods they've logged
@@ -157,86 +251,22 @@ export async function searchFoodLadder(
     if (recentResults.length >= RECENT_TAKE) break;
   }
 
-  // Map a recipe (own or a friend's) to the shared Food row shape.
-  // per-100g is derived from ingredient snapshots + the recipe's
-  // effective total weight. `ownerName` set → it's a friend's recipe:
-  // read-only, logged as a snapshot (no recipeId link-back).
-  const toRecipeResult = (
-    r: {
-      id: number;
-      name: string;
-      totalWeightG: number | null;
-      servings: number | null;
-      createdAt: Date;
-      ingredients: Parameters<typeof computeRecipeTotals>[0]["ingredients"];
-    },
-    ownerName?: string
-  ): FoodSearchResult => {
-    const totals = computeRecipeTotals(r);
-    // Default a recipe with no explicit `servings` to "1 serving = whole
-    // recipe" so logging it from /add lands one diary row of the full
-    // composed weight, instead of falling back to a 100g portion.
-    const defaultServingG =
-      totals.servingG ??
-      (totals.effectiveTotalWeightG > 0 ? totals.effectiveTotalWeightG : null);
-    return {
-      fdcId: RECIPE_FDC_OFFSET - r.id,
-      ...(ownerName ? { ownerName } : { recipeId: r.id }),
-      name: r.name,
-      brand: null,
-      dataType: "Recipe",
-      per100g: {
-        kcal: totals.per100Kcal,
-        proteinG: totals.per100ProteinG,
-        carbsG: totals.per100CarbsG,
-        fatG: totals.per100FatG,
-      },
-      servingSizeG: defaultServingG,
-      servingLabel: defaultServingG != null ? "1 serving" : null,
-      createdAtIso: r.createdAt.toISOString(),
-    };
-  };
-
-  const recipeAsResults = recipes.map((r) => toRecipeResult(r));
+  const recipeAsResults = recipes.map((r) => recipeToResult(r));
   const friendRecipeResults = friendRecipes.map((r) =>
-    toRecipeResult(r, r.ownerName)
+    recipeToResult(r, r.ownerName)
   );
 
-  // Map custom foods into the same shape as a USDA result so the UI
-  // renders them with a single rowtype. We use negative fdcId so they
-  // never collide with real USDA ids, and split by provenance:
-  //   • "MyFood"  — a USER food this person saved themselves; ranked up
-  //     near their own stuff (their "saved foods").
-  //   • "Custom"  — a USER food someone else contributed (community).
-  //   • "AI"      — any AI-generated row, regardless of who approved it,
-  //     so the sparkles badge persists for everyone and these stay the
-  //     last-resort tier.
+  // Custom foods split into three tiers by provenance (see
+  // customFoodToResult): their own saved foods rank up with their stuff,
+  // community rows sit with the databases, AI rows come last.
   const myFoodResults: UsdaFood[] = [];
   const communityCustomResults: UsdaFood[] = [];
   const aiCustomResults: UsdaFood[] = [];
   for (const c of customFoods) {
-    const mapped: UsdaFood = {
-      fdcId: -c.id,
-      name: c.name,
-      brand: c.brand,
-      dataType: "Custom",
-      per100g: {
-        kcal: c.kcal,
-        proteinG: c.proteinG ?? 0,
-        carbsG: c.carbsG ?? 0,
-        fatG: c.fatG ?? 0,
-      },
-      servingSizeG: c.servingSizeG,
-      servingLabel: c.servingLabel,
-      createdAtIso: c.createdAt.toISOString(),
-    };
-    if (c.source === "AI") {
-      aiCustomResults.push({ ...mapped, dataType: "AI" });
-    } else if (c.createdById === userId) {
-      myFoodResults.push({ ...mapped, dataType: "MyFood" });
-    } else {
-      communityCustomResults.push(mapped);
-    }
+    const mapped = customFoodToResult(c, userId);
+    if (mapped.dataType === "AI") aiCustomResults.push(mapped);
+    else if (mapped.dataType === "MyFood") myFoodResults.push(mapped);
+    else communityCustomResults.push(mapped);
   }
 
   return [

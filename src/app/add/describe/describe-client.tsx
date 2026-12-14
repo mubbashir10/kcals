@@ -29,6 +29,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { SearchInput } from "@/components/search-input";
 import type { listMealsOnDay } from "@/app/actions/meals";
 import {
   kgToLb,
@@ -61,7 +62,7 @@ import {
   MAX_RECIPE_SERVINGS,
   recipeFigure,
 } from "@/lib/recipe-validate";
-import type { SearchFood } from "@/lib/use-food-search";
+import { useFoodSearch, type SearchFood } from "@/lib/use-food-search";
 import { cn, parseFiniteNumber } from "@/lib/utils";
 
 import { logDescribedMeals } from "./actions";
@@ -104,6 +105,11 @@ type Row = {
   gramsDetail: string | null;
   /** Once the user types a weight, no match change may overwrite it. */
   gramsEdited: boolean;
+  /** The food the user picked for these words before, when the match came
+   *  from that memory. Reference-equal to `chosen` while it's the pick. */
+  remembered: SearchFood | null;
+  /** The user picked `chosen` themselves, so saving remembers it. */
+  picked: boolean;
 };
 
 /** A recipe's optional figures, kept as typed like the weight. */
@@ -261,6 +267,8 @@ function toRows(groupId: string, items: ParsedItem[]): Row[] {
     gramsBasis: "estimated",
     gramsDetail: null,
     gramsEdited: false,
+    remembered: null,
+    picked: false,
   }));
 }
 
@@ -284,6 +292,16 @@ function toDescribedItem(r: Row): DescribedItem {
           aiSources: food.aiSources ?? [],
           servingSizeG: food.servingSizeG,
           servingLabel: food.servingLabel,
+        }
+      : null,
+    remember: r.picked
+      ? {
+          query: r.parsed.query,
+          brand: r.parsed.brand,
+          dataType: food.dataType,
+          servingSizeG: food.servingSizeG,
+          servingLabel: food.servingLabel,
+          friendRecipeId: food.friendRecipeId ?? null,
         }
       : null,
   };
@@ -391,6 +409,7 @@ export function DescribeClient({
             candidates?: SearchFood[];
             matchIndex?: number | null;
             ai?: SearchFood | null;
+            remembered?: boolean;
           } | null = null;
           try {
             const res = await fetch("/api/meals/resolve", {
@@ -417,6 +436,7 @@ export function DescribeClient({
             candidates,
             aiPreview,
             chosen,
+            remembered: data?.remembered ? matched : null,
             grams: g.grams,
             gramsBasis: g.basis,
             gramsDetail: g.detail,
@@ -487,7 +507,10 @@ export function DescribeClient({
 
   /** Swap a row's match, re-deriving the weight unless the user set it. */
   function onPickMatch(groupId: string, row: Row, food: SearchFood | null) {
-    const patch: Partial<Row> = { chosen: food };
+    const patch: Partial<Row> = { chosen: food, picked: food != null };
+    // An AI estimate found by searching in the dialog has no library row
+    // yet either. Making it the row's preview is what gets it saved.
+    if (food?.aiModel != null) patch.aiPreview = food;
     if (!row.gramsEdited) {
       const g = resolveGrams(row.parsed, food);
       patch.grams = g.grams;
@@ -654,7 +677,7 @@ export function DescribeClient({
                 </h1>
                 <p className="mt-1 text-xs text-muted-foreground">
                   {groups.length > 0
-                    ? "Portions are estimates unless you gave a weight. Tap a food to swap the match."
+                    ? "Portions are estimates unless you gave a weight. Tap a food to swap the match, and I'll remember your pick."
                     : "Nothing is saved until you log it."}
                 </p>
               </div>
@@ -952,8 +975,9 @@ function ComposeStep({
       </Button>
 
       <p className="px-1 text-center text-[11px] text-muted-foreground">
-        Each food is matched against your own log first, then your saved
-        foods and recipes, then the food databases.
+        Foods you&apos;ve corrected before come back as you picked them. The
+        rest are matched against your own log first, then your saved foods,
+        your recipes and your friends&apos;, then the food databases.
       </p>
     </div>
   );
@@ -1268,6 +1292,7 @@ function ItemRow({
               </p>
             </div>
             <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+              {food === row.remembered ? "Remembered · " : ""}
               {food.brand ? `${food.brand} · ` : ""}
               {dataTypeLabel(food.dataType)}
               {row.gramsDetail ? ` · ${row.gramsDetail}` : ""}
@@ -1356,12 +1381,16 @@ function MatchDialog({
   row: Row;
   onPick: (food: SearchFood | null) => void;
 }) {
-  // The AI estimate sits last, as it does everywhere else in the app —
-  // it's the answer when the databases have none.
-  const options: SearchFood[] = [
-    ...row.candidates,
-    ...(row.aiPreview ? [row.aiPreview] : []),
-  ];
+  // Searching replaces the list, for when the food isn't among the rows
+  // the description found: "roti" can be taught to mean a recipe called
+  // Chapati. The AI estimate sits last either way, as it does everywhere
+  // else in the app — it's the answer when the databases have none.
+  const search = useFoodSearch();
+  const searching = search.query.trim().length >= 2;
+  const options: SearchFood[] = searching
+    ? [...search.results, ...(search.aiResult ? [search.aiResult] : [])]
+    : [...row.candidates, ...(row.aiPreview ? [row.aiPreview] : [])];
+  const busy = searching && (search.loading || search.aiLoading);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1370,10 +1399,20 @@ function MatchDialog({
           Which one is it?
         </DialogTitle>
         <DialogDescription className="text-xs text-muted-foreground">
-          You wrote &ldquo;{rawLabel(row.parsed)}&rdquo;.
+          You wrote &ldquo;{rawLabel(row.parsed)}&rdquo;. Whatever you pick is
+          remembered for next time.
         </DialogDescription>
 
-        <ul className="mt-4 space-y-2">
+        <div className="mt-4">
+          <SearchInput
+            compact
+            value={search.query}
+            onChange={search.setQuery}
+            placeholder="Search for another food"
+          />
+        </div>
+
+        <ul className="mt-3 space-y-2">
           {options.map((f, i) => {
             const active = f === row.chosen;
             return (
@@ -1419,9 +1458,13 @@ function MatchDialog({
         </ul>
 
         {options.length === 0 && (
-          <p className="mt-4 text-sm text-muted-foreground">
-            Nothing to choose from — drop this one and add it from search
-            instead.
+          <p className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {busy
+              ? "Searching…"
+              : searching
+                ? "Nothing found. Try other words."
+                : "Nothing to choose from. Search for it above."}
           </p>
         )}
 
