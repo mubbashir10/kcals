@@ -67,7 +67,9 @@ export function MacroStripe({
 
 // Names the grey slice so it doesn't read as a glitch, and says which food it
 // came from, so a food whose macros don't add up to its calories can be found
-// and fixed rather than silently undercounted.
+// and fixed rather than silently undercounted. Worded as calories the macros
+// don't cover, not as a food "with no macros": the usual culprit has some,
+// printed right on its row, just too few for its calories.
 export function MacroGapNote({
   kcal,
   proteinG,
@@ -98,7 +100,7 @@ export function MacroGapNote({
       />
       <span>
         {foods.length === 0 ? (
-          `${amount} logged without macros`
+          `${amount} aren't covered by macros`
         ) : (
           <>
             {amount} in{" "}
@@ -109,8 +111,8 @@ export function MacroGapNote({
                 <span className="font-medium text-foreground">{foods[1]}</span>
               </>
             )}
-            {foods.length > 2 && ` and ${foods.length - 1} other foods`} have
-            no macros
+            {foods.length > 2 && ` and ${foods.length - 1} other foods`}{" "}
+            aren&apos;t covered by {foods.length === 1 ? "its" : "their"} macros
           </>
         )}
       </span>
