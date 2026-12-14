@@ -7,9 +7,10 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-display);
+  --font-sans: var(--font-alan-sans), ui-sans-serif, sans-serif, system-ui;
+  --font-mono: var(--font-dm-mono), ui-monospace, monospace;
+  --font-serif: var(--font-display), serif;
+  --font-heading: var(--font-display), serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -46,88 +47,120 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
+  --shadow-2xs: var(--shadow-2xs);
+  --shadow-xs: var(--shadow-xs);
+  --shadow-sm: var(--shadow-sm);
+  --shadow: var(--shadow);
+  --shadow-md: var(--shadow-md);
+  --shadow-lg: var(--shadow-lg);
+  --shadow-xl: var(--shadow-xl);
+  --shadow-2xl: var(--shadow-2xl);
+  --tracking-tighter: calc(var(--tracking-normal) - 0.05em);
+  --tracking-tight: calc(var(--tracking-normal) - 0.025em);
+  --tracking-normal: var(--tracking-normal);
+  --tracking-wide: calc(var(--tracking-normal) + 0.025em);
+  --tracking-wider: calc(var(--tracking-normal) + 0.05em);
+  --tracking-widest: calc(var(--tracking-normal) + 0.1em);
 }
 
-/* Theme: pine and lime. The neutrals sit in the green of the brand instead of
-   a stock slate, and saturated colour is reserved for two jobs: lime for what
-   you can do, and --protein / --carbs / --fat for what you ate. Those three
-   carry one meaning everywhere — the ring, the meal stripes, the food rows —
-   so don't borrow them for decoration. */
+/* Theme: NLAN (tweakcn.com/themes/cmli80zt6000004l757xqgizs). Navy ink on
+   a warm off-white, royal blue for what you can do, mint and green as the
+   accent; deep navy with light blue and coral after dark. The one thing the
+   theme doesn't carry is --protein / --carbs / --fat, the colours of what you
+   ate. Those three carry one meaning everywhere (the ring, the meal stripes,
+   the food rows), so don't borrow them for decoration. */
 :root {
-  --background: oklch(0.975 0.008 125);
-  --foreground: oklch(0.25 0.035 168);
+  --background: oklch(0.95 0.0054 17.2521);
+  --foreground: oklch(0.2151 0.0518 259.4035);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.25 0.035 168);
+  --card-foreground: oklch(0.2151 0.0518 259.4035);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.25 0.035 168);
-  --primary: oklch(0.8871 0.2122 128.5041);
-  --primary-foreground: oklch(0 0 0);
-  --secondary: oklch(0.34 0.04 168);
-  --secondary-foreground: oklch(0.98 0.008 125);
-  --muted: oklch(0.95 0.012 135);
-  --muted-foreground: oklch(0.48 0.03 165);
-  --accent: oklch(0.955 0.03 135);
-  --accent-foreground: oklch(0.42 0.11 150);
-  --destructive: oklch(0.58 0.21 25);
+  --popover-foreground: oklch(0.2151 0.0518 259.4035);
+  --primary: oklch(0.4284 0.172 259.7023);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.1149 0 0);
+  --secondary-foreground: oklch(1 0 0);
+  --muted: oklch(0.9365 0.0158 266.2758);
+  --muted-foreground: oklch(0.4474 0.0343 261.3244);
+  --accent: oklch(0.9187 0.1484 146.9048);
+  --accent-foreground: oklch(0.2151 0.0518 259.4035);
+  --destructive: oklch(0.5858 0.222 17.5846);
   --destructive-foreground: oklch(1 0 0);
-  --border: oklch(0.905 0.016 140);
-  --input: oklch(0.905 0.016 140);
-  --ring: oklch(0.72 0.19 135);
-  --chart-1: oklch(0.72 0.19 135);
-  --chart-2: oklch(0.55 0.13 240);
-  --chart-3: oklch(0.62 0.17 150);
-  --chart-4: oklch(0.56 0.09 195);
-  --chart-5: oklch(0.68 0.15 70);
+  --border: oklch(0.5749 0.1378 151.5333);
+  --input: oklch(1 0 0);
+  --ring: oklch(0.4284 0.172 259.7023);
+  --chart-1: oklch(0.4284 0.172 259.7023);
+  --chart-2: oklch(0.4891 0.1205 148.1679);
+  --chart-3: oklch(0.7909 0.125 39.5147);
+  --chart-4: oklch(0.2853 0.1242 261.1229);
+  --chart-5: oklch(0.5767 0.1164 287.5252);
   --protein: oklch(0.58 0.17 35);
   --carbs: oklch(0.57 0.13 65);
   --fat: oklch(0.53 0.15 315);
-  --radius: 1rem;
-  --sidebar: oklch(1 0 0);
-  --sidebar-foreground: oklch(0.25 0.035 168);
-  --sidebar-primary: oklch(0.8871 0.2122 128.5041);
-  --sidebar-primary-foreground: oklch(0 0 0);
-  --sidebar-accent: oklch(0.95 0.012 135);
-  --sidebar-accent-foreground: oklch(0.25 0.035 168);
-  --sidebar-border: oklch(0.95 0.012 135);
-  --sidebar-ring: oklch(0.72 0.19 135);
+  --radius: 0.75rem;
+  --sidebar: oklch(0.2151 0.0518 259.4035);
+  --sidebar-foreground: oklch(0.9842 0.0034 247.8575);
+  --sidebar-primary: oklch(0.4284 0.172 259.7023);
+  --sidebar-primary-foreground: oklch(1 0 0);
+  --sidebar-accent: oklch(0.2795 0.0368 260.031);
+  --sidebar-accent-foreground: oklch(0.9842 0.0034 247.8575);
+  --sidebar-border: oklch(0.2795 0.0368 260.031);
+  --sidebar-ring: oklch(0.4284 0.172 259.7023);
+  --tracking-normal: 0.02em;
+  --shadow-2xs: 0px 4px 10px 0px hsl(0 0% 0% / 0.03);
+  --shadow-xs: 0px 4px 10px 0px hsl(0 0% 0% / 0.03);
+  --shadow-sm: 0px 4px 10px 0px hsl(0 0% 0% / 0.05), 0px 1px 2px -1px hsl(0 0% 0% / 0.05);
+  --shadow: 0px 4px 10px 0px hsl(0 0% 0% / 0.05), 0px 1px 2px -1px hsl(0 0% 0% / 0.05);
+  --shadow-md: 0px 4px 10px 0px hsl(0 0% 0% / 0.05), 0px 2px 4px -1px hsl(0 0% 0% / 0.05);
+  --shadow-lg: 0px 4px 10px 0px hsl(0 0% 0% / 0.05), 0px 4px 6px -1px hsl(0 0% 0% / 0.05);
+  --shadow-xl: 0px 4px 10px 0px hsl(0 0% 0% / 0.05), 0px 8px 10px -1px hsl(0 0% 0% / 0.05);
+  --shadow-2xl: 0px 4px 10px 0px hsl(0 0% 0% / 0.13);
 }
 
 .dark {
-  --background: oklch(0.185 0.028 168);
-  --foreground: oklch(0.975 0.012 110);
-  --card: oklch(0.235 0.03 168);
-  --card-foreground: oklch(0.975 0.012 110);
-  --popover: oklch(0.265 0.03 168);
-  --popover-foreground: oklch(0.975 0.012 110);
-  --primary: oklch(0.8871 0.2122 128.5041);
-  --primary-foreground: oklch(0 0 0);
-  --secondary: oklch(0.3 0.03 168);
-  --secondary-foreground: oklch(0.975 0.012 110);
-  --muted: oklch(0.3 0.03 168);
-  --muted-foreground: oklch(0.77 0.03 150);
-  --accent: oklch(0.32 0.045 160);
-  --accent-foreground: oklch(0.8871 0.2122 128.5041);
-  --destructive: oklch(0.7 0.19 25);
+  --background: oklch(0.1107 0.0274 244.1227);
+  --foreground: oklch(1 0 0);
+  --card: oklch(0.1728 0.0527 252.6119);
+  --card-foreground: oklch(1 0 0);
+  --popover: oklch(0.1107 0.0274 244.1227);
+  --popover-foreground: oklch(1 0 0);
+  --primary: oklch(0.7222 0.1514 248.5089);
+  --primary-foreground: oklch(0.1107 0.0274 244.1227);
+  --secondary: oklch(0.6785 0.2131 14.7192);
+  --secondary-foreground: oklch(1 0 0);
+  --muted: oklch(0.2254 0.08 257.0037);
+  --muted-foreground: oklch(0.869 0.0198 252.8943);
+  --accent: oklch(0.5673 0.1955 16.2602);
+  --accent-foreground: oklch(1 0 0);
+  --destructive: oklch(0.6489 0.237 26.9728);
   --destructive-foreground: oklch(1 0 0);
-  --border: oklch(0.32 0.028 168);
-  --input: oklch(0.32 0.028 168);
-  --ring: oklch(0.8871 0.2122 128.5041);
-  --chart-1: oklch(0.8871 0.2122 128.5041);
-  --chart-2: oklch(0.76 0.12 240);
-  --chart-3: oklch(0.7227 0.192 149.5793);
-  --chart-4: oklch(0.8 0.11 195);
-  --chart-5: oklch(0.82 0.15 75);
+  --border: oklch(0.2364 0.084 258.6542);
+  --input: oklch(0.2254 0.08 257.0037);
+  --ring: oklch(0.7222 0.1514 248.5089);
+  --chart-1: oklch(0.7222 0.1514 248.5089);
+  --chart-2: oklch(0.6785 0.2131 14.7192);
+  --chart-3: oklch(0.8422 0.09 7.0366);
+  --chart-4: oklch(0.787 0.1124 249.7946);
+  --chart-5: oklch(0.6307 0.2549 23.6145);
   --protein: oklch(0.76 0.14 35);
   --carbs: oklch(0.86 0.14 88);
   --fat: oklch(0.75 0.13 315);
-  --sidebar: oklch(0.185 0.028 168);
-  --sidebar-foreground: oklch(0.975 0.012 110);
-  --sidebar-primary: oklch(0.8871 0.2122 128.5041);
-  --sidebar-primary-foreground: oklch(0 0 0);
-  --sidebar-accent: oklch(0.3 0.03 168);
-  --sidebar-accent-foreground: oklch(0.975 0.012 110);
-  --sidebar-border: oklch(0.3 0.03 168);
-  --sidebar-ring: oklch(0.8871 0.2122 128.5041);
+  --sidebar: oklch(0.0812 0.0193 242.2089);
+  --sidebar-foreground: oklch(1 0 0);
+  --sidebar-primary: oklch(0.7222 0.1514 248.5089);
+  --sidebar-primary-foreground: oklch(0.1107 0.0274 244.1227);
+  --sidebar-accent: oklch(0.2254 0.08 257.0037);
+  --sidebar-accent-foreground: oklch(1 0 0);
+  --sidebar-border: oklch(0.3233 0.1025 253.8852);
+  --sidebar-ring: oklch(0.7222 0.1514 248.5089);
+  --shadow-2xs: 0px 12px 25px 0px hsl(0 0% 0% / 0.3);
+  --shadow-xs: 0px 12px 25px 0px hsl(0 0% 0% / 0.3);
+  --shadow-sm: 0px 12px 25px 0px hsl(0 0% 0% / 0.6), 0px 1px 2px -1px hsl(0 0% 0% / 0.6);
+  --shadow: 0px 12px 25px 0px hsl(0 0% 0% / 0.6), 0px 1px 2px -1px hsl(0 0% 0% / 0.6);
+  --shadow-md: 0px 12px 25px 0px hsl(0 0% 0% / 0.6), 0px 2px 4px -1px hsl(0 0% 0% / 0.6);
+  --shadow-lg: 0px 12px 25px 0px hsl(0 0% 0% / 0.6), 0px 4px 6px -1px hsl(0 0% 0% / 0.6);
+  --shadow-xl: 0px 12px 25px 0px hsl(0 0% 0% / 0.6), 0px 8px 10px -1px hsl(0 0% 0% / 0.6);
+  --shadow-2xl: 0px 12px 25px 0px hsl(0 0% 0% / 1);
 }
 
 @layer base {
@@ -136,6 +169,7 @@
   }
   body {
     @apply bg-background text-foreground;
+    letter-spacing: var(--tracking-normal);
     /* Pad the bottom so scrollable content clears the iPhone home
        indicator in standalone PWA mode. `env(...)` resolves to 0 on
        browsers without a safe area, so this is a no-op everywhere
@@ -189,50 +223,35 @@
   }
 }
 
-/* Custom shadow utilities — light mode gets a subtle warm tint;
-   dark mode stays neutral. Used on Cards to add depth. */
+/* The theme's own shadows, under the names the cards already use. */
 @layer utilities {
   .shadow-card {
-    box-shadow:
-      0 1px 2px 0 oklch(0.5 0.03 70 / 0.04),
-      0 4px 12px -2px oklch(0.5 0.03 70 / 0.06);
-  }
-  .dark .shadow-card {
-    box-shadow:
-      0 1px 2px 0 rgb(0 0 0 / 0.25),
-      0 4px 12px -2px rgb(0 0 0 / 0.35);
+    box-shadow: var(--shadow-sm);
   }
   .shadow-card-lg {
-    box-shadow:
-      0 2px 4px 0 oklch(0.5 0.03 70 / 0.05),
-      0 12px 28px -6px oklch(0.5 0.03 70 / 0.1);
-  }
-  .dark .shadow-card-lg {
-    box-shadow:
-      0 2px 4px 0 rgb(0 0 0 / 0.3),
-      0 12px 28px -6px rgb(0 0 0 / 0.45);
+    box-shadow: var(--shadow-lg);
   }
 
-  /* Ambient page background — a single soft glow of the brand green bleeding
-     down from the top. Used on the home / settings / weight pages. */
+  /* Ambient page background — a single soft glow of the primary colour
+     bleeding down from the top. Used on the home / settings / weight pages. */
   .ambient {
     background: radial-gradient(
       70% 60% at 50% 0%,
-      oklch(0.92 0.1 130 / 0.45) 0%,
+      color-mix(in oklch, var(--primary) 14%, transparent) 0%,
       transparent 70%
     );
   }
   .dark .ambient {
     background: radial-gradient(
       70% 60% at 50% 0%,
-      oklch(0.42 0.08 150 / 0.35) 0%,
+      color-mix(in oklch, var(--primary) 18%, transparent) 0%,
       transparent 70%
     );
   }
 
-  /* The soft, rounded cut of the display face — the food-packaging look. */
+  /* Numbers in the display face stand straight and line up in columns. */
   .font-heading {
-    font-variation-settings: "SOFT" 100;
+    font-variant-numeric: lining-nums;
   }
 }
 

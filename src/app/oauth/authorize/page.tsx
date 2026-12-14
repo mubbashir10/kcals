@@ -92,7 +92,7 @@ export default async function AuthorizePage({
               <input type="hidden" name="query" value={query} />
               <Button
                 type="submit"
-                className="h-9 w-full rounded-full bg-emerald-500 text-white hover:bg-emerald-500/90"
+                className="h-9 w-full rounded-full"
               >
                 <Check className="h-3.5 w-3.5" />
                 Allow

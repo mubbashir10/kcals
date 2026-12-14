@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense, ViewTransition } from "react";
-import { Fraunces, Geist, Geist_Mono } from "next/font/google";
+import { Alan_Sans, DM_Mono, Playfair_Display } from "next/font/google";
 import "./globals.css";
 import {
   THEME_BOOT_SCRIPT,
@@ -15,24 +15,24 @@ import { GetAppBanner } from "@/components/get-app-banner";
 import { TimezoneSync } from "@/components/timezone-sync";
 import { getSiteUrl } from "@/lib/site";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+// The NLAN theme's three faces (see globals.css): Alan Sans for the text,
+// Playfair Display for headings and the big numbers, DM Mono for code.
+const alanSans = Alan_Sans({
+  variable: "--font-alan-sans",
   subsets: ["latin"],
 });
 
 // Only for a couple of code snippets, so not worth preloading on every route.
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const dmMono = DM_Mono({
+  variable: "--font-dm-mono",
   subsets: ["latin"],
+  weight: ["400", "500"],
   preload: false,
 });
 
-// Numbers and headings. SOFT is what gives it the rounded, food-packaging cut.
-// Adding opsz would double this file for a difference you can barely see.
-const fraunces = Fraunces({
+const playfair = Playfair_Display({
   variable: "--font-display",
   subsets: ["latin"],
-  axes: ["SOFT"],
 });
 
 // Public URL used by social-card crawlers (Slack, iMessage, Twitter, etc.)
@@ -92,8 +92,8 @@ export const metadata: Metadata = {
 
 export const viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f5f8f2" },
-    { media: "(prefers-color-scheme: dark)", color: "#051710" },
+    { media: "(prefers-color-scheme: light)", color: "#f2eded" },
+    { media: "(prefers-color-scheme: dark)", color: "#00050d" },
   ],
   width: "device-width",
   initialScale: 1,
@@ -110,7 +110,7 @@ export default function RootLayout({
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} ${fraunces.variable} h-full antialiased`}
+      className={`${alanSans.variable} ${dmMono.variable} ${playfair.variable} h-full antialiased`}
     >
       <head>
         {/* Blocks paint until the theme class is on <html> — prevents

@@ -58,7 +58,6 @@ export function IncomingInviteBanner({
         size="sm"
         onClick={() => startTransition(() => acceptFriendInvite(invite.token).then(() => {}))}
         disabled={pending}
-        className="bg-emerald-500 text-white hover:bg-emerald-500/90"
       >
         <Check className="h-3.5 w-3.5" />
         Accept
