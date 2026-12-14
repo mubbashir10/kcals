@@ -59,7 +59,7 @@ export function DayHero({
 }) {
   return (
     <Card className="gap-0 overflow-hidden rounded-3xl border-border/60 py-0 shadow-card-lg">
-      <div className="vivid px-3 pb-3.5 pt-3 sm:px-4">
+      <div className="vivid px-3 pb-3.5 pt-3 dark:border-b dark:border-border sm:px-4">
         <div className="mb-2.5 flex items-center justify-between gap-3 px-1">
           <WeekSummaryLine summary={weekSummary} units={units} />
           {/* The strip is quick access to this week; the calendar opens the

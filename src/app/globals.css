@@ -49,7 +49,7 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* Theme: fruit stand. A cool lilac page (deep sea teal after dark) that stays
+/* Theme: fruit stand. A cool lilac page that stays
    out of the way so the colour can be loud where it means something:
 
    - the tangerine-to-rose gradient is what you can do: the day's header band,
@@ -108,45 +108,46 @@
   --sidebar-ring: oklch(0.668 0.202 38.5);
 }
 
+/* After dark: the Mi Fitness look. A true black page, flat charcoal cards with
+   no gradient fills, and the colour in neon accents only: orange for what you
+   can do, lime for activity, cyan for weight, plus the macro colours. */
 .dark {
-  --background: oklch(0.19 0.04 222);
-  --foreground: oklch(0.97 0.015 200);
-  --card: oklch(0.245 0.046 220);
-  --card-foreground: oklch(0.97 0.015 200);
-  --popover: oklch(0.28 0.05 220);
-  --popover-foreground: oklch(0.97 0.015 200);
+  --background: oklch(0 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.227 0.004 286);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.294 0.004 286);
+  --popover-foreground: oklch(0.985 0 0);
   --primary: oklch(0.704 0.195 40.9);
   --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.97 0.015 200);
-  --secondary-foreground: oklch(0.19 0.04 222);
-  --muted: oklch(0.29 0.05 220);
-  --muted-foreground: oklch(0.78 0.055 210);
-  --accent: oklch(0.3 0.055 208);
+  --secondary: oklch(0.985 0 0);
+  --secondary-foreground: oklch(0 0 0);
+  --muted: oklch(0.294 0.004 286);
+  --muted-foreground: oklch(0.688 0.01 286);
+  --accent: oklch(0.294 0.004 286);
   --accent-foreground: oklch(0.824 0.106 46.5);
   --destructive: oklch(0.689 0.2 22.4);
   --destructive-foreground: oklch(1 0 0);
-  --success: oklch(0.79 0.15 162);
-  --border: oklch(0.335 0.055 218);
-  --input: oklch(0.335 0.055 218);
+  --success: oklch(0.756 0.208 147);
+  --border: oklch(0.32 0.004 286);
+  --input: oklch(0.32 0.004 286);
   --ring: oklch(0.704 0.195 40.9);
   --chart-1: oklch(0.704 0.195 40.9);
-  --chart-2: oklch(0.785 0.133 182);
+  --chart-2: oklch(0.849 0.207 128.8);
   --chart-3: oklch(0.592 0.222 269.4);
-  --chart-4: oklch(0.714 0.143 254.6);
+  --chart-4: oklch(0.789 0.122 230.8);
   --chart-5: oklch(0.837 0.164 84.4);
   --protein: oklch(0.702 0.201 4.7);
   --carbs: oklch(0.823 0.161 76.6);
   --fat: oklch(0.697 0.174 292.2);
   --glow-primary: oklch(0.704 0.195 40.9 / 0.3);
-  --glow-weight: oklch(0.555 0.227 268.6 / 0.3);
-  --glow-activity: oklch(0.566 0.137 244.5 / 0.28);
-  --sidebar: oklch(0.19 0.04 222);
-  --sidebar-foreground: oklch(0.97 0.015 200);
+  --sidebar: oklch(0 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
   --sidebar-primary: oklch(0.704 0.195 40.9);
   --sidebar-primary-foreground: oklch(1 0 0);
-  --sidebar-accent: oklch(0.29 0.05 220);
-  --sidebar-accent-foreground: oklch(0.97 0.015 200);
-  --sidebar-border: oklch(0.29 0.05 220);
+  --sidebar-accent: oklch(0.294 0.004 286);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(0.294 0.004 286);
   --sidebar-ring: oklch(0.704 0.195 40.9);
 }
 
@@ -242,13 +243,14 @@
       0 12px 28px -6px rgb(0 0 0 / 0.45);
   }
 
-  /* A gradient surface. Every token a component inside might reach for is
-     remapped to read on the colour, so a card needs only the class, not a
-     second set of styles: text turns white, muted text and hovers turn
-     translucent white, a primary chip turns into a white one with ink on it.
-     The tangerine band by default; .vivid-weight and .vivid-activity pick
-     the others. */
-  .vivid {
+  /* A gradient surface, in light mode only: after dark the same element is a
+     plain card, which is the flat look dark mode is going for. Every token a
+     component inside might reach for is remapped to read on the colour, so a
+     card needs only the class, not a second set of styles: text turns white,
+     muted text and hovers turn translucent white, a primary chip turns into a
+     white one with ink on it. The tangerine band by default; .vivid-weight
+     and .vivid-activity pick the others. */
+  :root:not(.dark) .vivid {
     background-image: var(--vivid, var(--grad-primary));
     --foreground: oklch(1 0 0);
     --card-foreground: oklch(1 0 0);
@@ -269,28 +271,31 @@
     --chart-5: oklch(1 0 0);
     color: var(--foreground);
   }
-  .vivid-weight {
+  :root:not(.dark) .vivid-weight {
     --vivid: var(--grad-weight);
     box-shadow: 0 16px 32px -14px var(--glow-weight);
   }
-  .vivid-activity {
+  :root:not(.dark) .vivid-activity {
     --vivid: var(--grad-activity);
     box-shadow: 0 16px 32px -14px var(--glow-activity);
   }
 
   /* Ambient page background: tangerine bleeding down from the top left, a
-     little violet from the right in light mode. Used on the home / settings / weight
+     little violet from the right. Used on the home / settings / weight
      pages. */
   .ambient {
     background:
       radial-gradient(60% 55% at 12% 0%, oklch(0.78 0.16 50 / 0.26) 0%, transparent 70%),
       radial-gradient(50% 45% at 92% 4%, oklch(0.7 0.17 295 / 0.16) 0%, transparent 70%);
   }
-  /* After dark the right-hand glow is neon cyan, lighting the teal page. */
+  /* After dark, one soft spotlight from the top, the way Mi Fitness lights
+     its rings; the colour stays in the accents. */
   .dark .ambient {
-    background:
-      radial-gradient(55% 50% at 10% 0%, oklch(0.6 0.18 40 / 0.18) 0%, transparent 70%),
-      radial-gradient(65% 55% at 85% 0%, oklch(0.78 0.15 195 / 0.24) 0%, transparent 72%);
+    background: radial-gradient(
+      70% 55% at 50% 0%,
+      oklch(1 0 0 / 0.07) 0%,
+      transparent 70%
+    );
   }
 }
 

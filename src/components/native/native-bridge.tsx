@@ -120,7 +120,7 @@ export function NativeBridge() {
         );
         StatusBar.setBackgroundColor({
           // The theme's --background in each mode (see globals.css).
-          color: dark ? "#001720" : "#f5f4fb",
+          color: dark ? "#000000" : "#f5f4fb",
         }).catch(() => {});
       };
       syncStatusBar();
