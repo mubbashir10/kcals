@@ -42,7 +42,7 @@ export function InstallGuide() {
       <div className="space-y-6">
         <a
           href="/download"
-          className="inline-flex h-12 w-full items-center justify-center gap-2.5 rounded-full bg-primary text-sm font-semibold text-primary-foreground shadow-card-lg transition-transform active:translate-y-px"
+          className="inline-flex h-12 w-full items-center justify-center gap-2.5 rounded-full bg-gradient-to-b from-lime-400 to-emerald-500 text-sm font-semibold text-emerald-950 shadow-card-lg transition-transform active:translate-y-px"
         >
           <Download className="h-4 w-4" />
           Download for Android

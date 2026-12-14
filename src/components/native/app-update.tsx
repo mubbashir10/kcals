@@ -84,7 +84,7 @@ export function AppUpdate() {
         <button
           type="button"
           onClick={update}
-          className="inline-flex shrink-0 items-center rounded-full bg-primary px-3.5 py-1.5 text-[11px] font-semibold text-primary-foreground shadow-card transition-transform active:translate-y-px"
+          className="inline-flex shrink-0 items-center rounded-full bg-gradient-to-b from-lime-400 to-emerald-500 px-3.5 py-1.5 text-[11px] font-semibold text-emerald-950 shadow-card transition-transform active:translate-y-px"
         >
           Update
         </button>
