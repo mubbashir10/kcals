@@ -1,7 +1,9 @@
 // Free-form meal logging: "peanut butter 16g, dawn multigrain bread 60g and
 // honey in breakfast" → real meals with real foods. The same read also picks
 // up a body weight or the day's activity when the text gives one ("weighed
-// 69.2 this morning, 9k steps"), so one sentence can log the whole day.
+// 69.2 this morning, 9k steps"), so one sentence can log the whole day, and
+// a recipe the text asks to save ("save my karahi recipe: 1 kg chicken…"),
+// whose ingredients go into the dish rather than into the diary.
 //
 // Two independent steps, deliberately kept apart:
 //
@@ -31,6 +33,13 @@ import { generateAiFood, type AiFoodResult } from "@/lib/ai-food";
 import type { DayActivityInput } from "@/lib/daily-snapshot";
 import { searchFoodLadder, type FoodSearchResult } from "@/lib/food-search";
 import { dataTypeLabel, titleCase } from "@/lib/food-format";
+import {
+  MAX_RECIPE_GRAMS,
+  MAX_RECIPE_NAME,
+  MAX_RECIPE_SERVINGS,
+  recipeFigure,
+  UNTITLED_RECIPE,
+} from "@/lib/recipe-validate";
 import { round1 } from "@/lib/utils";
 import { MAX_DUMP_CHARS } from "@/app/add/describe/types";
 
@@ -39,8 +48,10 @@ import { MAX_DUMP_CHARS } from "@/app/add/describe/types";
 // two are free to diverge.
 const AI_MEAL_MODEL_ID = "gemini-3.1-flash-lite";
 
-/** Caps on what one dump may produce, so a runaway parse can't flood a day. */
+/** Caps on what one dump may produce, so a runaway parse can't flood a day.
+ *  The item cap is shared by meals and recipes. */
 export const MAX_PARSED_MEALS = 8;
+export const MAX_PARSED_RECIPES = 3;
 export const MAX_PARSED_ITEMS = 40;
 
 // How many ladder rows the matcher gets to choose between. Enough to cover
@@ -109,6 +120,32 @@ const DumpSchema = z.object({
       items: z.array(ModelItemSchema),
     })
   ),
+  recipes: z
+    .array(
+      z.object({
+        name: z
+          .string()
+          .describe(
+            "The dish's name as the user gives it, e.g. 'Chicken karahi'. When they don't name it, a short plain name for the dish."
+          ),
+        servings: z
+          .number()
+          .nullable()
+          .describe(
+            "How many servings the whole recipe makes, only when stated ('makes 4', 'serves 6'). Null otherwise."
+          ),
+        totalWeightG: z
+          .number()
+          .nullable()
+          .describe(
+            "The finished dish's whole weight in grams, only when stated ('the pot came to 1.2 kg' is 1200). Null otherwise."
+          ),
+        items: z.array(ModelItemSchema),
+      })
+    )
+    .describe(
+      "Recipes the text asks to save, with their ingredients. Empty unless it asks for one."
+    ),
   // Nullable rather than optional, every field required: the model fills in
   // what the schema demands and drops what it doesn't (see ModelItemSchema).
   weight: z
@@ -157,14 +194,24 @@ const DumpSchema = z.object({
 export type ParsedItem = z.infer<typeof ParsedItemSchema>;
 export type ParsedMeal = z.infer<typeof DumpSchema>["meals"][number];
 
+/** A recipe to save. `servings` and `totalWeightG` are null unless the text
+ *  stated them, the same as the recipe builder's optional fields. */
+export type ParsedRecipe = {
+  name: string;
+  servings: number | null;
+  totalWeightG: number | null;
+  items: ParsedItem[];
+};
+
 /** A body weight as stated. `unit` null means a bare number, which the
  *  caller reads in the user's own unit. */
 export type ParsedWeight = { value: number; unit: "kg" | "lb" | null };
 
-/** Everything one description yields. Any part can be empty; all three
- *  empty means the text held nothing we can log. */
+/** Everything one description yields. Any part can be empty; all of them
+ *  empty means the text held nothing we can log or save. */
 export type ParsedDump = {
   meals: ParsedMeal[];
+  recipes: ParsedRecipe[];
   weight: ParsedWeight | null;
   activity: DayActivityInput | null;
 };
@@ -179,15 +226,20 @@ export type ParseMealContext = {
 
 /**
  * Read a free-form description of what someone ate — and, if they say, what
- * they weighed and how active they were — into structured parts. Returns an
- * empty dump when the text holds none of those; the caller shows that as
- * "couldn't read that", never as an empty successful parse.
+ * they weighed, how active they were and a recipe to save — into structured
+ * parts. Returns an empty dump when the text holds none of those; the caller
+ * shows that as "couldn't read that", never as an empty successful parse.
  */
 export async function parseMealDump(
   text: string,
   ctx: ParseMealContext
 ): Promise<ParsedDump> {
-  const empty: ParsedDump = { meals: [], weight: null, activity: null };
+  const empty: ParsedDump = {
+    meals: [],
+    recipes: [],
+    weight: null,
+    activity: null,
+  };
   const trimmed = text.trim().slice(0, MAX_DUMP_CHARS);
   if (trimmed.length < 3) return empty;
 
@@ -201,9 +253,9 @@ export async function parseMealDump(
     schema: DumpSchema,
     schemaName: "MealDump",
     schemaDescription:
-      "Meals and the foods in them, plus any body weight or activity stated, read out of a free-form description of someone's day.",
+      "Meals and the foods in them, any recipe to save, plus any body weight or activity stated, read out of a free-form description of someone's day.",
     system: [
-      "You read a person's description of what they ate — and anything they say about their body weight or the day's activity — and turn it into structured data.",
+      "You read a person's description of what they ate — and anything they say about their body weight, the day's activity or a recipe they want saved — and turn it into structured data.",
       "You are a reader, not a nutritionist: never invent calories or macros, never add a food the text doesn't mention, and never fill in a weight or activity figure the text doesn't state.",
       "",
       "Rules:",
@@ -217,6 +269,9 @@ export async function parseMealDump(
       "- A gram or millilitre figure in the text is authoritative: put the number in `quantity` and 'g'/'ml' in `unit`.",
       "- A food added TO another one — milk in tea, butter on toast, a drizzle of oil, sugar in coffee — is a small amount, not a serving of its own. Give those in grams: a splash of milk in tea is about 30 g, not a cup.",
       "- Body weight and activity go in `weight` and `activity`, never in a meal. 16 g of peanut butter is a food; weighing 69 kg is a weight.",
+      "- When the text asks to save, make or create a recipe ('save my karahi recipe: …', 'recipe for banana bread — …'), that recipe goes in `recipes` with its ingredients as items. Those ingredients are what goes into the dish, not what the person ate: never repeat them in a meal.",
+      "- Only an explicit ask is a recipe. A list of foods someone ate is meals, however long it is.",
+      "- A recipe's ingredients are measured as they go in: raw meat, uncooked rice and lentils, dry pasta. Estimate their grams that way, and for those foods put the form in `query`, which overrides the no-adjectives rule: 'raw chicken', 'raw basmati rice', 'raw red lentils', 'dry pasta'. Leave foods that cooking doesn't change plain: 'oil', 'salt', 'tomato'.",
       "- Ignore anything else: greetings, feelings, plans, times of day already captured in timeHhmm.",
       `- The local time right now is ${ctx.nowHhmm}.`,
     ].join("\n"),
@@ -236,26 +291,49 @@ export async function parseMealDump(
     if (!name) return null;
     return knownByLower.get(name.toLowerCase()) ?? titleCase(name);
   };
-  for (const meal of object.meals.slice(0, MAX_PARSED_MEALS)) {
-    const items = meal.items
-      .filter((i) => i.query.trim().length > 0)
-      .slice(0, budget);
+  const takeItems = (raw: z.infer<typeof ModelItemSchema>[]) => {
+    const items = raw.filter((i) => i.query.trim().length > 0).slice(0, budget);
     budget -= items.length;
+    return items.map((i) => normalizeParsedItem(ParsedItemSchema.parse(i)));
+  };
+  for (const meal of object.meals.slice(0, MAX_PARSED_MEALS)) {
+    if (budget <= 0) break;
+    const items = takeItems(meal.items);
     if (items.length > 0) {
       meals.push({
         mealName: mealNameOf(meal.mealName),
         timeHhmm: meal.timeHhmm?.trim() || null,
-        items: items.map((i) => normalizeParsedItem(ParsedItemSchema.parse(i))),
+        items,
       });
     }
+  }
+  const recipes: ParsedRecipe[] = [];
+  for (const recipe of object.recipes.slice(0, MAX_PARSED_RECIPES)) {
     if (budget <= 0) break;
+    const items = takeItems(recipe.items);
+    if (items.length > 0) {
+      recipes.push({
+        name: recipeNameOf(recipe.name),
+        servings: recipeFigure(recipe.servings, MAX_RECIPE_SERVINGS),
+        totalWeightG: recipeFigure(recipe.totalWeightG, MAX_RECIPE_GRAMS),
+        items,
+      });
+    }
   }
 
   return {
     meals,
+    recipes,
     weight: readWeight(object.weight),
     activity: object.activity && statedActivity(object.activity),
   };
+}
+
+/** The model's name for a dish, in sentence case: it echoes the user's
+ *  "save my karahi recipe" as "karahi", and the recipe list capitalises. */
+function recipeNameOf(raw: string): string {
+  const name = raw.trim().slice(0, MAX_RECIPE_NAME) || UNTITLED_RECIPE;
+  return name.charAt(0).toUpperCase() + name.slice(1);
 }
 
 function readWeight(
@@ -317,6 +395,10 @@ function describeCandidate(f: FoodSearchResult, i: number): string {
  * Searches brand-first ("Young's peanut butter") because the brand is the
  * discriminating term when there is one, then falls back to the bare food
  * name so a brand we've never heard of doesn't sink the whole item.
+ *
+ * A recipe ingredient needs nothing extra here: the parser writes its form
+ * into the query ("raw chicken"), so the search, the match and the AI
+ * fallback all look for the form that goes into the pot.
  */
 export async function matchParsedItem(
   userId: string,

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Check,
+  ChefHat,
   Dumbbell,
   Flame,
   Footprints,
@@ -54,15 +55,31 @@ import {
 import { metricColor } from "@/lib/metric-colors";
 import { scaleFrom100g } from "@/lib/nutrition";
 import { resolveGrams, type GramsBasis } from "@/lib/portion";
+import {
+  MAX_RECIPE_GRAMS,
+  MAX_RECIPE_NAME,
+  MAX_RECIPE_SERVINGS,
+  recipeFigure,
+} from "@/lib/recipe-validate";
 import type { SearchFood } from "@/lib/use-food-search";
 import { cn, parseFiniteNumber } from "@/lib/utils";
 
 import { logDescribedMeals } from "./actions";
-import { MAX_DUMP_CHARS, type DescribedMeal } from "./types";
+import {
+  MAX_DUMP_CHARS,
+  type DescribedItem,
+  type DescribedMeal,
+  type DescribedRecipe,
+} from "./types";
 
 // Type-only: the parser's output shape. Erased at compile time, so none of
 // ai-meal.ts's server-side imports reach the browser.
-import type { ParsedDump, ParsedItem, ParsedMeal } from "@/lib/ai-meal";
+import type {
+  ParsedDump,
+  ParsedItem,
+  ParsedMeal,
+  ParsedRecipe,
+} from "@/lib/ai-meal";
 
 // A meal already on the day, or a default-meal placeholder waiting to
 // become one. Derived from the server action's return type — the action
@@ -89,15 +106,24 @@ type Row = {
   gramsEdited: boolean;
 };
 
+/** A recipe's optional figures, kept as typed like the weight. */
+type RecipeDraft = { servingsText: string; totalWeightText: string };
+
+type RecipeIssue = { field: "name" | "servings" | "totalWeight"; message: string };
+
 type Group = {
   id: string;
-  /** Name for a meal we'd create. Ignored when targeting an existing one. */
+  /** Name for a meal we'd create, ignored when targeting an existing one;
+   *  or the recipe's name. */
   name: string;
   timeHhmm: string | null;
   /** The MealOption key this group targets — "meal:<id>" for a meal that
    *  exists, "default:<name>" for a placeholder — or "new". Everything but
    *  a real meal is resolved by name at save time. */
   targetKey: string;
+  /** Set when this group is a recipe to save, not a meal eaten. Its rows
+   *  are ingredients, and the meal fields above go unused. */
+  recipe: RecipeDraft | null;
   rows: Row[];
 };
 
@@ -160,6 +186,47 @@ const RESOLVE_CONCURRENCY = 4;
 const EXAMPLE =
   "Peanut butter 16g, Dawn multigrain bread 2 slices and a teaspoon of honey for breakfast.\nChicken biryani, about a plate, for lunch.\nWeighed 69.2 this morning, 9k steps and 45 min at the gym.";
 
+/** The recipe's figures as they'd be stored, and the first thing wrong
+ *  with them: a figure on screen that the server would drop or refuse holds
+ *  the save instead. */
+function recipeMetaOf(
+  name: string,
+  recipe: RecipeDraft
+): {
+  servings: number | null;
+  totalWeightG: number | null;
+  issue: RecipeIssue | null;
+} {
+  const servings = recipeFigure(
+    parseFiniteNumber(recipe.servingsText),
+    MAX_RECIPE_SERVINGS
+  );
+  const totalWeightG = recipeFigure(
+    parseFiniteNumber(recipe.totalWeightText),
+    MAX_RECIPE_GRAMS
+  );
+  let issue: RecipeIssue | null = null;
+  if (!name.trim()) {
+    issue = { field: "name", message: "Give the recipe a name" };
+  } else if (recipe.servingsText.trim() && servings == null) {
+    issue = {
+      field: "servings",
+      message: `Servings must be more than 0, up to ${MAX_RECIPE_SERVINGS}`,
+    };
+  } else if (recipe.totalWeightText.trim() && totalWeightG == null) {
+    issue = {
+      field: "totalWeight",
+      message: `Total weight must be more than 0, up to ${MAX_RECIPE_GRAMS} g`,
+    };
+  }
+  return { servings, totalWeightG, issue };
+}
+
+/** A row that can be written: matched, with a weight. */
+function isSaveable(row: Row): boolean {
+  return row.chosen != null && row.grams > 0;
+}
+
 function kcalOf(row: Row): number {
   if (!row.chosen) return 0;
   return scaleFrom100g(row.chosen.per100g, row.grams).kcal;
@@ -179,6 +246,47 @@ function rawLabel(item: ParsedItem): string {
         : ""
       : `${formatQty(item.quantity)} ${item.unit} `;
   return `${qty}${item.query}${item.brand ? ` (${item.brand})` : ""}`;
+}
+
+/** Fresh review rows for parsed items, all waiting on /resolve. */
+function toRows(groupId: string, items: ParsedItem[]): Row[] {
+  return items.map((item, i) => ({
+    id: `${groupId}i${i}`,
+    parsed: item,
+    status: "resolving",
+    candidates: [],
+    aiPreview: null,
+    chosen: null,
+    grams: 0,
+    gramsBasis: "estimated",
+    gramsDetail: null,
+    gramsEdited: false,
+  }));
+}
+
+/** A saveable row as the server takes it, a food eaten or an ingredient. */
+function toDescribedItem(r: Row): DescribedItem {
+  const food = r.chosen!;
+  // Reference equality: this row picked the AI estimate, which has no
+  // library row behind it yet.
+  const isUnsavedAi = food === r.aiPreview;
+  return {
+    fdcId: isUnsavedAi ? null : food.fdcId,
+    recipeId: food.recipeId ?? null,
+    name: food.name,
+    verbatimName: food.dataType === "Recipe",
+    brand: food.brand,
+    grams: r.grams,
+    per100g: food.per100g,
+    ai: isUnsavedAi
+      ? {
+          aiModel: food.aiModel ?? "unknown",
+          aiSources: food.aiSources ?? [],
+          servingSizeG: food.servingSizeG,
+          servingLabel: food.servingLabel,
+        }
+      : null,
+  };
 }
 
 export function DescribeClient({
@@ -245,24 +353,34 @@ export function DescribeClient({
       name: match?.name ?? meal.mealName?.trim() ?? suggestedMealName,
       timeHhmm: match?.timeHhmm ?? meal.timeHhmm,
       targetKey: match?.key ?? "new",
-      rows: meal.items.map((item, i) => ({
-        id: `g${index}i${i}`,
-        parsed: item,
-        status: "resolving",
-        candidates: [],
-        aiPreview: null,
-        chosen: null,
-        grams: 0,
-        gramsBasis: "estimated",
-        gramsDetail: null,
-        gramsEdited: false,
-      })),
+      recipe: null,
+      rows: toRows(`g${index}`, meal.items),
+    };
+  }
+
+  function toRecipeGroup(recipe: ParsedRecipe, index: number): Group {
+    return {
+      id: `r${index}`,
+      name: recipe.name,
+      timeHhmm: null,
+      targetKey: "new",
+      recipe: {
+        servingsText: recipe.servings != null ? String(recipe.servings) : "",
+        totalWeightText:
+          recipe.totalWeightG != null ? String(recipe.totalWeightG) : "",
+      },
+      rows: toRows(`r${index}`, recipe.items),
     };
   }
 
   async function resolveAll(initial: Group[], token: number) {
     const queue = initial.flatMap((g) =>
-      g.rows.map((r) => ({ groupId: g.id, rowId: r.id, item: r.parsed }))
+      g.rows.map((r) => ({
+        groupId: g.id,
+        rowId: r.id,
+        item: r.parsed,
+        inRecipe: g.recipe != null,
+      }))
     );
 
     await Promise.all(
@@ -278,7 +396,7 @@ export function DescribeClient({
             const res = await fetch("/api/meals/resolve", {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ item: job.item }),
+              body: JSON.stringify({ item: job.item, inRecipe: job.inRecipe }),
             });
             if (res.ok) data = await res.json();
           } catch {
@@ -330,17 +448,26 @@ export function DescribeClient({
       }
       const dump: ParsedDump = {
         meals: json.meals ?? [],
+        recipes: json.recipes ?? [],
         weight: json.weight ?? null,
         activity: json.activity ?? null,
       };
-      if (dump.meals.length === 0 && !dump.weight && !dump.activity) {
+      if (
+        dump.meals.length === 0 &&
+        dump.recipes.length === 0 &&
+        !dump.weight &&
+        !dump.activity
+      ) {
         setError(
-          "I couldn't find any food, weight or activity in that. Name the foods and roughly how much."
+          "I couldn't find any food, recipe, weight or activity in that. Name the foods and roughly how much."
         );
         setPhase("compose");
         return;
       }
-      const next = dump.meals.map(toGroup);
+      const next = [
+        ...dump.meals.map(toGroup),
+        ...dump.recipes.map(toRecipeGroup),
+      ];
       setGroups(next);
       setWeight(
         dump.weight && {
@@ -391,13 +518,17 @@ export function DescribeClient({
 
   // Only matched rows with a weight can be logged; the rest are shown but
   // sit out. Rows still resolving hold the button until they land.
-  const loggable = groups.flatMap((g) =>
-    g.rows.filter((r) => r.chosen && r.grams > 0)
+  const mealGroups = groups.filter((g) => !g.recipe);
+  const loggable = mealGroups.flatMap((g) => g.rows.filter(isSaveable));
+  const recipesToSave = groups.filter(
+    (g): g is Group & { recipe: RecipeDraft } =>
+      g.recipe != null && g.rows.some(isSaveable)
   );
   const stillResolving = groups.some((g) =>
     g.rows.some((r) => r.status === "resolving")
   );
-  const totalKcal = groups.reduce((a, g) => a + groupKcal(g), 0);
+  // What's eaten. A recipe's energy is the whole pot, so it stays out.
+  const totalKcal = mealGroups.reduce((a, g) => a + groupKcal(g), 0);
   const weightKg = weightKgOf(weight);
   const activityNumbers = activity ? draftNumbers(activity) : null;
   const activityToLog = activityNumbers && statedActivity(activityNumbers);
@@ -411,13 +542,24 @@ export function DescribeClient({
       ({ key }) => activity?.[key] != null && activityDay?.[key] == null
     ).map(({ key }) => key)
   );
-  const bodyInvalid = weightInvalid || invalidActivity.size > 0;
-  const nothingToLog =
+  const recipeInvalid = recipesToSave.some(
+    (g) => recipeMetaOf(g.name, g.recipe).issue
+  );
+  const blocked = weightInvalid || invalidActivity.size > 0 || recipeInvalid;
+  const diaryEmpty =
     loggable.length === 0 && weightKg == null && activityToLog == null;
+  const nothingToLog = diaryEmpty && recipesToSave.length === 0;
+  // The save only files recipes away, so it says so and lands on them.
+  const onlyRecipes = diaryEmpty && !nothingToLog;
+  const saveLabel = onlyRecipes
+    ? recipesToSave.length === 1 ? "Save recipe" : "Save recipes"
+    : "Log it";
 
   const summary = [
     loggable.length > 0 &&
-      `${loggable.length} ${loggable.length === 1 ? "food" : "foods"} · ${groups.length} ${groups.length === 1 ? "meal" : "meals"}`,
+      `${loggable.length} ${loggable.length === 1 ? "food" : "foods"} · ${mealGroups.length} ${mealGroups.length === 1 ? "meal" : "meals"}`,
+    recipesToSave.length > 0 &&
+      `${recipesToSave.length} ${recipesToSave.length === 1 ? "recipe" : "recipes"} to save`,
     weightKg != null && "weight",
     activityToLog != null && "activity",
   ]
@@ -425,9 +567,8 @@ export function DescribeClient({
     .join(" · ");
 
   function onSave() {
-    const payload: DescribedMeal[] = groups
+    const meals: DescribedMeal[] = mealGroups
       .map((g) => {
-        const rows = g.rows.filter((r) => r.chosen && r.grams > 0);
         const existingId = /^meal:(\d+)$/.exec(g.targetKey)?.[1];
         return {
           // A placeholder target has no row yet, so it resolves by name at
@@ -435,44 +576,38 @@ export function DescribeClient({
           mealId: existingId ? Number(existingId) : null,
           name: g.name,
           timeHhmm: g.timeHhmm,
-          items: rows.map((r) => {
-            const food = r.chosen!;
-            // Reference equality: this row picked the AI estimate, which
-            // has no library row behind it yet.
-            const isUnsavedAi = food === r.aiPreview;
-            return {
-              fdcId: isUnsavedAi ? null : food.fdcId,
-              recipeId: food.recipeId ?? null,
-              name: food.name,
-              verbatimName: food.dataType === "Recipe",
-              brand: food.brand,
-              grams: r.grams,
-              per100g: food.per100g,
-              ai: isUnsavedAi
-                ? {
-                    aiModel: food.aiModel ?? "unknown",
-                    aiSources: food.aiSources ?? [],
-                    servingSizeG: food.servingSizeG,
-                    servingLabel: food.servingLabel,
-                  }
-                : null,
-            };
-          }),
+          items: g.rows.filter(isSaveable).map(toDescribedItem),
         };
       })
       .filter((m) => m.items.length > 0);
+    const recipes: DescribedRecipe[] = recipesToSave.map((g) => {
+      const { servings, totalWeightG } = recipeMetaOf(g.name, g.recipe);
+      return {
+        name: g.name.trim(),
+        servings,
+        totalWeightG,
+        items: g.rows.filter(isSaveable).map(toDescribedItem),
+      };
+    });
 
-    if (nothingToLog || bodyInvalid) return;
+    if (nothingToLog || blocked) return;
 
     startSaving(async () => {
       try {
-        await logDescribedMeals({
+        const { recipeIds } = await logDescribedMeals({
           dayKey,
-          meals: payload,
+          meals,
+          recipes,
           weightKg,
           activity: activityToLog,
         });
-        router.push(backHref);
+        // A save that only filed recipes lands on the recipe, where its
+        // portions get logged; anything for the diary lands on the day.
+        let next = backHref;
+        if (onlyRecipes) {
+          next = recipeIds.length === 1 ? `/recipes/${recipeIds[0]}` : "/recipes";
+        }
+        router.push(next);
         router.refresh();
       } catch (err) {
         console.error("Logging described meals failed", err);
@@ -534,20 +669,39 @@ export function DescribeClient({
 
             {error && <p className="text-sm text-destructive">{error}</p>}
 
-            {groups.map((group) => (
-              <GroupCard
-                key={group.id}
-                group={group}
-                mealOptions={mealOptions}
-                timezone={timezone}
-                onChangeGroup={(patch) => updateGroup(group.id, patch)}
-                onPickMatch={(row, food) => onPickMatch(group.id, row, food)}
-                onEditGrams={(row, grams) =>
-                  updateRow(group.id, row.id, { grams, gramsEdited: true })
-                }
-                onRemoveRow={(rowId) => onRemoveRow(group.id, rowId)}
-              />
-            ))}
+            {groups.map((group) => {
+              const rows = (
+                <ItemList
+                  rows={group.rows}
+                  onPickMatch={(row, food) => onPickMatch(group.id, row, food)}
+                  onEditGrams={(row, grams) =>
+                    updateRow(group.id, row.id, { grams, gramsEdited: true })
+                  }
+                  onRemoveRow={(rowId) => onRemoveRow(group.id, rowId)}
+                />
+              );
+              return group.recipe ? (
+                <RecipeCard
+                  key={group.id}
+                  name={group.name}
+                  recipe={group.recipe}
+                  kcal={groupKcal(group)}
+                  onChangeGroup={(patch) => updateGroup(group.id, patch)}
+                >
+                  {rows}
+                </RecipeCard>
+              ) : (
+                <GroupCard
+                  key={group.id}
+                  group={group}
+                  mealOptions={mealOptions}
+                  timezone={timezone}
+                  onChangeGroup={(patch) => updateGroup(group.id, patch)}
+                >
+                  {rows}
+                </GroupCard>
+              );
+            })}
 
             {(weight || activity) && (
               <BodyCard
@@ -580,18 +734,18 @@ export function DescribeClient({
             </div>
             <Button
               onClick={onSave}
-              disabled={saving || stillResolving || nothingToLog || bodyInvalid}
+              disabled={saving || stillResolving || nothingToLog || blocked}
               className="rounded-full px-6"
             >
               {saving ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  Logging…
+                  {onlyRecipes ? "Saving…" : "Logging…"}
                 </>
               ) : (
                 <>
                   <Check className="h-3.5 w-3.5" />
-                  Log it
+                  {saveLabel}
                 </>
               )}
             </Button>
@@ -752,7 +906,8 @@ function ComposeStep({
         <p className="mt-1 text-sm text-muted-foreground">
           Plain words. Give grams where you know them and I&apos;ll estimate
           the rest. Your weight and the day&apos;s steps or workout can go in
-          too. You check it all before anything is logged.
+          too, or ask me to save a recipe. You check it all before anything is
+          logged.
         </p>
       </div>
 
@@ -809,17 +964,14 @@ function GroupCard({
   mealOptions,
   timezone,
   onChangeGroup,
-  onPickMatch,
-  onEditGrams,
-  onRemoveRow,
+  children,
 }: {
   group: Group;
   mealOptions: MealOption[];
   timezone: string;
   onChangeGroup: (patch: Partial<Group>) => void;
-  onPickMatch: (row: Row, food: SearchFood | null) => void;
-  onEditGrams: (row: Row, grams: number) => void;
-  onRemoveRow: (rowId: string) => void;
+  /** The group's rows, an ItemList. */
+  children: React.ReactNode;
 }) {
   const [editingTarget, setEditingTarget] = useState(false);
   // A placeholder target is still a meal we have to create, so only a
@@ -929,18 +1081,143 @@ function GroupCard({
         )}
       </header>
 
-      <ul className="divide-y divide-border/60">
-        {group.rows.map((row) => (
-          <ItemRow
-            key={row.id}
-            row={row}
-            onPickMatch={(food) => onPickMatch(row, food)}
-            onEditGrams={(grams) => onEditGrams(row, grams)}
-            onRemove={() => onRemoveRow(row.id)}
-          />
-        ))}
-      </ul>
+      {children}
     </Card>
+  );
+}
+
+/** A recipe to save: its name and optional figures in the header, the
+ *  ingredients below. Its energy is the whole dish, never counted as eaten. */
+function RecipeCard({
+  name,
+  recipe,
+  kcal,
+  onChangeGroup,
+  children,
+}: {
+  name: string;
+  recipe: RecipeDraft;
+  /** The whole dish. */
+  kcal: number;
+  onChangeGroup: (patch: Partial<Group>) => void;
+  /** The ingredient rows, an ItemList. */
+  children: React.ReactNode;
+}) {
+  const { servings, issue } = recipeMetaOf(name, recipe);
+
+  return (
+    <Card className="overflow-hidden rounded-2xl border-border/60 p-0 shadow-none">
+      <header className="space-y-2 border-b border-border/60 bg-muted/20 px-5 py-3">
+        <div className="flex items-center justify-between gap-3">
+          <ChefHat className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <input
+            value={name}
+            maxLength={MAX_RECIPE_NAME}
+            aria-label="Recipe name"
+            aria-invalid={issue?.field === "name" || undefined}
+            placeholder="Recipe name"
+            onChange={(e) => onChangeGroup({ name: e.target.value })}
+            className="min-w-0 flex-1 bg-transparent text-sm font-semibold tracking-tight outline-none placeholder:text-muted-foreground/60"
+          />
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+            {Math.round(kcal)} kcal
+          </span>
+        </div>
+        <p className="truncate text-[11px] text-muted-foreground">
+          Saves to your recipes, not logged as eaten
+          {servings != null
+            ? ` · ${Math.round(kcal / servings)} kcal a serving`
+            : ""}
+        </p>
+        <div className="flex gap-4">
+          <RecipeField
+            label="Servings"
+            unit={null}
+            value={recipe.servingsText}
+            placeholder="optional"
+            invalid={issue?.field === "servings"}
+            onChange={(servingsText) =>
+              onChangeGroup({ recipe: { ...recipe, servingsText } })
+            }
+          />
+          <RecipeField
+            label="Total weight"
+            unit="g"
+            value={recipe.totalWeightText}
+            placeholder="auto"
+            invalid={issue?.field === "totalWeight"}
+            onChange={(totalWeightText) =>
+              onChangeGroup({ recipe: { ...recipe, totalWeightText } })
+            }
+          />
+        </div>
+        {issue && (
+          <p className="text-[11px] text-destructive">{issue.message}</p>
+        )}
+      </header>
+
+      {children}
+    </Card>
+  );
+}
+
+/** One optional recipe figure, laid out like the weight and activity rows. */
+function RecipeField({
+  label,
+  unit,
+  value,
+  placeholder,
+  invalid,
+  onChange,
+}: {
+  label: string;
+  unit: string | null;
+  value: string;
+  placeholder: string;
+  invalid: boolean;
+  onChange: (text: string) => void;
+}) {
+  return (
+    <label className="flex min-w-0 flex-1 items-center justify-between gap-2">
+      <span className="truncate text-[11px] text-muted-foreground">{label}</span>
+      <span className="flex shrink-0 items-center gap-1">
+        <Input
+          value={value}
+          inputMode="decimal"
+          placeholder={placeholder}
+          aria-invalid={invalid || undefined}
+          onChange={(e) => onChange(e.target.value)}
+          className="h-8 w-20 rounded-lg px-1.5 text-right text-sm tabular-nums"
+        />
+        {unit && <span className="text-[11px] text-muted-foreground">{unit}</span>}
+      </span>
+    </label>
+  );
+}
+
+function ItemList({
+  rows,
+  onPickMatch,
+  onEditGrams,
+  onRemoveRow,
+}: {
+  rows: Row[];
+  onPickMatch: (row: Row, food: SearchFood | null) => void;
+  onEditGrams: (row: Row, grams: number) => void;
+  onRemoveRow: (rowId: string) => void;
+}) {
+  return (
+    <ul className="divide-y divide-border/60">
+      {rows.map((row) => (
+        <ItemRow
+          key={row.id}
+          row={row}
+          onPickMatch={(food) => onPickMatch(row, food)}
+          onEditGrams={(grams) => onEditGrams(row, grams)}
+          onRemove={() => onRemoveRow(row.id)}
+        />
+      ))}
+    </ul>
   );
 }
 

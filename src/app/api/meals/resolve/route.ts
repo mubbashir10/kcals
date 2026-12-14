@@ -1,4 +1,5 @@
-// Step 2 of free-form meal logging: bind one parsed item to a real food.
+// Step 2 of free-form meal logging: bind one parsed item, a food eaten or a
+// recipe's ingredient, to a real food.
 //
 // One item per request, fired in parallel by the client, so a slow lookup
 // (USDA, or the AI fallback) holds up its own row and nothing else.

@@ -1,4 +1,5 @@
-// The draft a described meal becomes once the user has reviewed it.
+// The draft a described meal (or recipe) becomes once the user has
+// reviewed it.
 //
 // Kept out of actions.ts because that file carries "use server" and may
 // only export async functions — the client needs these shapes too.
@@ -50,10 +51,23 @@ export type DescribedMeal = {
   items: DescribedItem[];
 };
 
+/** A recipe to save. Its items are ingredients: `recipeId` and
+ *  `verbatimName` mean nothing for them, since an ingredient is a snapshot
+ *  with no diary row to link. */
+export type DescribedRecipe = {
+  name: string;
+  servings: number | null;
+  /** The finished dish's weight. Null means the sum of the ingredients. */
+  totalWeightG: number | null;
+  items: DescribedItem[];
+};
+
 export type LogDescribedInput = {
   /** Day to log onto, "YYYY-MM-DD". Null means today. */
   dayKey: string | null;
   meals: DescribedMeal[];
+  /** Saved to the recipe list, not the day: nothing here is eaten. */
+  recipes: DescribedRecipe[];
   /** A body weight to record on the day, already in kg. */
   weightKg: number | null;
   /** The activity figures the text stated. Only the non-null ones are

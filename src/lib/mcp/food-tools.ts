@@ -61,7 +61,7 @@ const customFoodFields = {
 };
 
 // A whole recipe outweighs any one portion — the builder allows up to 50 kg
-// of an ingredient (see validateIngredient in app/actions/recipes.ts).
+// of an ingredient (see validateRecipeIngredient in lib/recipe-validate.ts).
 const ingredientGramsSchema = z.number().gt(0).max(50000);
 
 const ingredientSchema = z.object({

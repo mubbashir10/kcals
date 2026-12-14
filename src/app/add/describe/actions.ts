@@ -1,5 +1,7 @@
 "use server";
 
+import { revalidatePath } from "next/cache";
+
 import { upsertActivity } from "@/app/actions/activity";
 import { logWeight } from "@/app/actions/weight";
 import { statedActivity, type ActivityLogInput } from "@/lib/activity-log";
@@ -16,7 +18,11 @@ import {
 } from "@/lib/clock";
 import { getProfileTimezone } from "@/lib/clock.server";
 import { saveAiFood } from "@/lib/ai-food";
-import { MAX_PARSED_ITEMS, MAX_PARSED_MEALS } from "@/lib/ai-meal";
+import {
+  MAX_PARSED_ITEMS,
+  MAX_PARSED_MEALS,
+  MAX_PARSED_RECIPES,
+} from "@/lib/ai-meal";
 import { titleCase } from "@/lib/food-format";
 import { resolveMealOnDay } from "@/lib/meal-target";
 import {
@@ -27,6 +33,10 @@ import {
   scaleFrom100g,
 } from "@/lib/nutrition";
 import { ownedRecipeIds } from "@/lib/recipe-link";
+import {
+  validateRecipeIngredient,
+  validateRecipeMeta,
+} from "@/lib/recipe-validate";
 import { requireUserId } from "@/lib/session";
 import { revalidateDiary } from "@/lib/revalidate";
 import { persistableFdcId, round1 } from "@/lib/utils";
@@ -34,7 +44,8 @@ import type { DescribedItem, LogDescribedInput } from "./types";
 
 /**
  * Write a reviewed free-form dump into the diary, along with any weight and
- * activity it stated.
+ * activity it stated, and save any recipe it asked for. Returns the ids of
+ * the recipes saved, so the caller can open one.
  *
  * The meal each group lands in is resolved by name on the day, so a group
  * called "Breakfast" fills the user's Breakfast placeholder rather than
@@ -44,12 +55,12 @@ import type { DescribedItem, LogDescribedInput } from "./types";
  * Nutrients are recomputed here from `per100g × grams`. The client's
  * displayed kcal never reaches the database.
  *
- * The weight is checked before anything is written, so a bad one can't leave
- * the meals saved and the retry doubling them.
+ * The weight and the recipes are checked before anything is written, so a
+ * bad one can't leave the meals saved and the retry doubling them.
  */
 export async function logDescribedMeals(
   input: LogDescribedInput
-): Promise<void> {
+): Promise<{ recipeIds: number[] }> {
   const userId = await requireUserId();
   const tz = await getProfileTimezone(userId);
 
@@ -73,16 +84,46 @@ export async function logDescribedMeals(
 
   // Trim to the same caps the parser emits under, so the two can't disagree
   // about how much one dump may write.
-  const meals = (input.meals ?? []).slice(0, MAX_PARSED_MEALS);
   let remaining = MAX_PARSED_ITEMS;
-  const groups = meals
-    .map((m) => {
-      const items = (m.items ?? []).slice(0, remaining);
-      remaining -= items.length;
-      return { ...m, items };
-    })
+  const take = (items: DescribedItem[] | undefined) => {
+    const kept = (items ?? []).slice(0, remaining);
+    remaining -= kept.length;
+    return kept;
+  };
+  const groups = (input.meals ?? [])
+    .slice(0, MAX_PARSED_MEALS)
+    .map((m) => ({ ...m, items: take(m.items) }))
     .filter((m) => m.items.length > 0);
-  const allItems = groups.flatMap((g) => g.items);
+
+  // Validated up front, like the weight. The items are kept beside their
+  // ingredients because an AI food's library id is only known after the
+  // save below, and that map is keyed by the item.
+  const recipes = (input.recipes ?? [])
+    .slice(0, MAX_PARSED_RECIPES)
+    .map((r) => ({ ...r, items: take(r.items) }))
+    .filter((r) => r.items.length > 0)
+    .map((r) => ({
+      meta: validateRecipeMeta({
+        name: r.name ?? "",
+        totalWeightG: r.totalWeightG ?? null,
+        servings: r.servings ?? null,
+      }),
+      items: r.items.map((item) => ({
+        item,
+        ingredient: validateRecipeIngredient({
+          fdcId: item.fdcId,
+          name: foodNameOf(item),
+          brand: item.brand?.slice(0, 120) ?? null,
+          per100Kcal: item.per100g.kcal,
+          per100ProteinG: item.per100g.proteinG,
+          per100CarbsG: item.per100g.carbsG,
+          per100FatG: item.per100g.fatG,
+          grams: item.grams,
+        }),
+      })),
+    }));
+
+  const mealItems = groups.flatMap((g) => g.items);
 
   // Everything that only reads runs first, off the transaction and in
   // parallel: the two ownership checks, and the AI foods that need a
@@ -97,14 +138,18 @@ export async function logDescribedMeals(
     ownedRecipeIds(
       db,
       userId,
-      allItems.map((i) => i.recipeId)
+      mealItems.map((i) => i.recipeId)
     ),
-    saveAiFoods(userId, allItems),
+    saveAiFoods(userId, [
+      ...mealItems,
+      ...recipes.flatMap((r) => r.items.map((i) => i.item)),
+    ]),
   ]);
 
   // One transaction for the whole dump: a half-written breakfast is worse
   // than a failed one, and the retry is a single tap.
-  if (groups.length > 0) await db.$transaction(async (tx) => {
+  const recipeIds: number[] = [];
+  if (groups.length > 0 || recipes.length > 0) await db.$transaction(async (tx) => {
     // Stamped in order so foods keep the sequence they were described in.
     // Which day a food belongs to comes from its meal, never from this
     // (see lib/food-day.ts), so "now" is safe on a backfilled day.
@@ -133,8 +178,8 @@ export async function logDescribedMeals(
 
       const rows = meal.items
         .map((item) => {
-          const raw = item.name?.trim().slice(0, 200);
-          if (!raw) return null;
+          const name = foodNameOf(item);
+          if (!name) return null;
 
           const grams = Math.min(
             MAX_PORTION_GRAMS,
@@ -153,10 +198,7 @@ export async function logDescribedMeals(
               item.recipeId != null && ownedRecipes.has(item.recipeId)
                 ? item.recipeId
                 : null,
-            // Normalized on the way in so the diary reads consistently,
-            // with recipes exempt — titleCase mangles capitalization a
-            // user chose.
-            name: item.verbatimName ? raw : titleCase(raw),
+            name,
             brand: item.brand?.trim().slice(0, 120) || null,
             grams,
             kcal: clampMacroG(scaled.kcal, MAX_MACRO_G * 10),
@@ -173,6 +215,25 @@ export async function logDescribedMeals(
       // transaction with a 5s budget.
       if (rows.length > 0) await tx.food.createMany({ data: rows });
     }
+
+    for (const recipe of recipes) {
+      const { id } = await tx.recipe.create({
+        data: { userId, ...recipe.meta },
+        select: { id: true },
+      });
+      await tx.recipeIngredient.createMany({
+        data: recipe.items.map(({ item, ingredient }, position) => {
+          const savedId = savedAiIds.get(item);
+          return {
+            ...ingredient,
+            fdcId: savedId != null ? -savedId : ingredient.fdcId,
+            recipeId: id,
+            position,
+          };
+        }),
+      });
+      recipeIds.push(id);
+    }
   });
 
   // Through the same actions the weight and activity cards use, so the
@@ -188,6 +249,16 @@ export async function logDescribedMeals(
   ]);
 
   revalidateDiary("/diary", "/add");
+  if (recipeIds.length > 0) revalidatePath("/recipes");
+  return { recipeIds };
+}
+
+/** A food's name as stored, the same in a meal and in a recipe: title-cased
+ *  so the diary reads consistently, except a recipe's own name, whose
+ *  capitalisation the user chose. Empty when there's no name at all. */
+function foodNameOf(item: DescribedItem): string {
+  const raw = item.name?.trim().slice(0, 200) ?? "";
+  return raw && !item.verbatimName ? titleCase(raw) : raw;
 }
 
 /**
