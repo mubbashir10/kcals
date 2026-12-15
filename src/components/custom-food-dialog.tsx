@@ -13,7 +13,12 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { createCustomFood, updateCustomFood } from "@/app/actions/custom-foods";
+import {
+  createCustomFood,
+  updateCustomFood,
+  type CustomFoodInput,
+} from "@/app/actions/custom-foods";
+import { draftOfSaved, type CustomFoodDraft } from "@/lib/custom-food";
 import { roundN } from "@/lib/utils";
 
 // An existing custom food being edited. Macros are per-100g (as stored).
@@ -69,56 +74,54 @@ export function CustomFoodDialog({
   );
 }
 
-// Stringify a stored per-100g value for an input ("" for null/absent).
+// Stringify a figure for an input ("" for null/absent).
 function fieldValue(n: number | null | undefined): string {
   return n == null ? "" : String(n);
 }
 
-function CustomFoodForm({
+export function CustomFoodForm({
   initialName,
   editing,
+  draft,
+  saveLabel = "Save food",
   onSaved,
 }: {
   initialName?: string;
   editing?: EditableCustomFood;
-  onSaved: () => void;
+  /** Figures to open a new food with, read from a label. */
+  draft?: CustomFoodDraft;
+  saveLabel?: string;
+  onSaved: (id: number, saved: CustomFoodInput) => void;
 }) {
-  const [name, setName] = useState(editing?.name ?? initialName ?? "");
-  const [brand, setBrand] = useState(editing?.brand ?? "");
-  // A food saved with a serving size reopens in per-serving mode, showing its
-  // values scaled to that serving (values are stored per-100g). New foods also
-  // default to per-serving entry (most labels are); editing a food without a
-  // serving size shows the per-100g values directly.
-  const editingServingG =
-    editing?.servingSizeG != null && editing.servingSizeG > 0
-      ? editing.servingSizeG
-      : null;
-  const [mode, setMode] = useState<"per100" | "perServing">(
-    !editing || editingServingG != null ? "perServing" : "per100"
-  );
-  const [servingG, setServingG] = useState(fieldValue(editing?.servingSizeG));
-  const [servingLabel, setServingLabel] = useState(editing?.servingLabel ?? "");
+  const start = editing ? draftOfSaved(editing) : draft;
 
-  // In per-serving mode the stored per-100g values are shown scaled to the
-  // serving size (e.g. 386 kcal/100g → 309 kcal for an 80g serving).
-  const initialFactor = editingServingG != null ? editingServingG / 100 : 1;
-  const initialField = (n: number | null | undefined): string =>
-    n == null ? "" : String(roundN(n * initialFactor, 2));
+  const [name, setName] = useState(start?.name || initialName || "");
+  const [brand, setBrand] = useState(start?.brand ?? "");
+  // A blank form starts per serving: most labels are.
+  const [mode, setMode] = useState(start?.basis ?? "perServing");
+  const [servingG, setServingG] = useState(fieldValue(start?.servingSizeG));
+  const [servingLabel, setServingLabel] = useState(start?.servingLabel ?? "");
 
-  const [kcal, setKcal] = useState(initialField(editing?.kcal));
-  const [protein, setProtein] = useState(initialField(editing?.proteinG));
-  const [carbs, setCarbs] = useState(initialField(editing?.carbsG));
-  const [fat, setFat] = useState(initialField(editing?.fatG));
+  const [kcal, setKcal] = useState(fieldValue(start?.kcal));
+  const [protein, setProtein] = useState(fieldValue(start?.proteinG));
+  const [carbs, setCarbs] = useState(fieldValue(start?.carbsG));
+  const [fat, setFat] = useState(fieldValue(start?.fatG));
 
   // Optional, collapsed by default
   const [moreOpen, setMoreOpen] = useState(false);
-  const [fiber, setFiber] = useState(initialField(editing?.fiberG));
-  const [sugar, setSugar] = useState(initialField(editing?.sugarG));
-  const [satFat, setSatFat] = useState(initialField(editing?.saturatedFatG));
-  const [sodium, setSodium] = useState(initialField(editing?.sodiumMg));
+  const [fiber, setFiber] = useState(fieldValue(start?.fiberG));
+  const [sugar, setSugar] = useState(fieldValue(start?.sugarG));
+  const [satFat, setSatFat] = useState(fieldValue(start?.saturatedFatG));
+  const [sodium, setSodium] = useState(fieldValue(start?.sodiumMg));
   const [cholesterol, setCholesterol] = useState(
-    initialField(editing?.cholesterolMg)
+    fieldValue(start?.cholesterolMg)
   );
+
+  // Said on the collapsed section, so figures that arrived filled in aren't
+  // saved without anyone knowing they're there.
+  const moreFilled = [fiber, sugar, satFat, sodium, cholesterol].filter(
+    (v) => v.trim() !== ""
+  ).length;
 
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -126,7 +129,7 @@ function CustomFoodForm({
   // Switching mode rescales the displayed values so their meaning is preserved
   // (per-serving 309 ⇄ per-100g 386). Without a valid serving size there's
   // nothing to scale by, so the toggle just relabels.
-  function changeMode(next: "per100" | "perServing") {
+  function changeMode(next: CustomFoodDraft["basis"]) {
     if (next === mode) return;
     const grams = parseFloat(servingG);
     if (Number.isFinite(grams) && grams > 0) {
@@ -202,9 +205,14 @@ function CustomFoodForm({
     };
     startTransition(async () => {
       try {
-        if (editing) await updateCustomFood(editing.id, input);
-        else await createCustomFood(input);
-        onSaved();
+        let id: number;
+        if (editing) {
+          id = editing.id;
+          await updateCustomFood(id, input);
+        } else {
+          id = await createCustomFood(input);
+        }
+        onSaved(id, input);
       } catch (e) {
         setError(e instanceof Error ? e.message : "Couldn't save");
       }
@@ -218,7 +226,9 @@ function CustomFoodForm({
         <Field id="cf-name" label="Name" required>
           <Input
             id="cf-name"
-            autoFocus
+            // With the name already read off the pack, focusing it would only
+            // raise the keyboard over the figures to check.
+            autoFocus={!draft || name === ""}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Mom's lasagna"
@@ -333,7 +343,10 @@ function CustomFoodForm({
         onClick={() => setMoreOpen((v) => !v)}
         className="flex w-full items-center justify-between rounded-lg px-1 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
       >
-        <span>More nutrients (optional)</span>
+        <span>
+          More nutrients{" "}
+          {moreFilled > 0 ? `(${moreFilled} filled in)` : "(optional)"}
+        </span>
         {moreOpen ? (
           <ChevronUp className="h-3.5 w-3.5" />
         ) : (
@@ -400,7 +413,7 @@ function CustomFoodForm({
           disabled={pending}
           className="flex-1 rounded-full"
         >
-          {pending ? "Saving…" : editing ? "Save changes" : "Save food"}
+          {pending ? "Saving…" : editing ? "Save changes" : saveLabel}
         </Button>
       </div>
     </div>

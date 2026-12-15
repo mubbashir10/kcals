@@ -7,6 +7,7 @@ import {
   BookmarkPlus,
   Loader2,
   Plus,
+  ScanLine,
   Sparkles,
   Zap,
 } from "lucide-react";
@@ -40,7 +41,9 @@ import { useFoodSearch, type SearchFood } from "@/lib/use-food-search";
 import { formatTimeInTz } from "@/lib/clock";
 import { CustomFoodDialog } from "@/components/custom-food-dialog";
 import { DescribeMealLink } from "@/components/describe-meal-link";
+import { ScanLabelDialog } from "@/components/scan-label-dialog";
 import { SearchInput } from "@/components/search-input";
+import type { CustomFoodInput } from "@/app/actions/custom-foods";
 import { approveAiFood, logFood } from "./actions";
 
 type Food = SearchFood;
@@ -125,6 +128,7 @@ export function AddFoodClient({
 
   const [quickOpen, setQuickOpen] = useState(false);
   const [customOpen, setCustomOpen] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
 
   // Which AI preview is mid-approval — keeps a spinner on just that row
   // while we persist it to CustomFood.
@@ -141,6 +145,26 @@ export function AddFoodClient({
     setQuickOpen(false);
     setTarget({ kind: "existing", mealId });
     if (createdMeal) router.refresh();
+  }
+
+  // A scanned label was saved as a food: go straight to how much of it was
+  // eaten, against the row just written.
+  function handleLabelSaved(id: number, saved: CustomFoodInput) {
+    setScanOpen(false);
+    setSelected({
+      fdcId: -id,
+      name: saved.name,
+      brand: saved.brand,
+      dataType: "MyFood",
+      per100g: {
+        kcal: saved.kcal,
+        proteinG: saved.proteinG ?? 0,
+        carbsG: saved.carbsG ?? 0,
+        fatG: saved.fatG ?? 0,
+      },
+      servingSizeG: saved.servingSizeG,
+      servingLabel: saved.servingLabel,
+    });
   }
 
   async function onResultSelect(food: Food) {
@@ -222,6 +246,14 @@ export function AddFoodClient({
           >
             <Zap className="h-3 w-3" />
             Just add calories
+          </button>
+          <button
+            type="button"
+            onClick={() => setScanOpen(true)}
+            className={dashedPill("sm")}
+          >
+            <ScanLine className="h-3 w-3" />
+            Scan a label
           </button>
           <button
             type="button"
@@ -383,6 +415,13 @@ export function AddFoodClient({
         open={customOpen}
         onOpenChange={setCustomOpen}
         initialName={query.trim()}
+      />
+
+      <ScanLabelDialog
+        open={scanOpen}
+        onOpenChange={setScanOpen}
+        initialName={query.trim()}
+        onSaved={handleLabelSaved}
       />
     </>
   );
