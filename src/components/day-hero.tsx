@@ -36,7 +36,6 @@ export function DayHero({
   kcalOffset,
   initialMode,
   macros,
-  gapFoods,
   macroGoals,
   weekSummary,
   units,
@@ -52,7 +51,6 @@ export function DayHero({
   kcalOffset: number;
   initialMode: CalorieDisplayMode;
   macros: { protein: number; carbs: number; fat: number };
-  gapFoods: string[];
   macroGoals: MacroGoals;
   weekSummary: WeekSummary | null;
   units: Units;
@@ -93,7 +91,6 @@ export function DayHero({
             carbsG: macros.carbs,
             fatG: macros.fat,
           }}
-          gapFoods={gapFoods}
         />
       </div>
 

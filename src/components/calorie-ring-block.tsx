@@ -13,7 +13,6 @@ import type { LucideIcon } from "lucide-react";
 import { AppLink } from "@/components/app-link";
 import { CalorieRing, type CalorieDisplayMode } from "@/components/calorie-ring";
 import { EqDayBalance } from "@/components/energy-equation";
-import { MacroGapNote } from "@/components/macro-figures";
 import { setCalorieDisplay } from "@/app/actions/widgets";
 import { cn } from "@/lib/utils";
 import type { GoalType } from "@/lib/goal";
@@ -61,7 +60,6 @@ export function CalorieRingBlock({
   goalType,
   kcalOffset,
   macros,
-  gapFoods,
 }: {
   consumed: number;
   goal: number;
@@ -75,8 +73,6 @@ export function CalorieRingBlock({
   /** Signed kcal offset applied to TDEE for the effective target (negative = deficit). */
   kcalOffset: number;
   macros: MacroGrams;
-  /** Foods whose macros don't cover their calories, named under the ring. */
-  gapFoods: string[];
 }) {
   const [mode, setMode] = useState<CalorieDisplayMode>(initialMode);
   const [, startTransition] = useTransition();
@@ -137,13 +133,6 @@ export function CalorieRingBlock({
           />
         </div>
       )}
-
-      <MacroGapNote
-        kcal={consumed}
-        {...macros}
-        foods={gapFoods}
-        className="mt-2"
-      />
     </div>
   );
 }

@@ -11,9 +11,7 @@ import {
 import { Card } from "@/components/ui/card";
 import { CalorieRing } from "@/components/calorie-ring";
 import { MacroCard } from "@/components/macro-card";
-import { MacroGapNote } from "@/components/macro-figures";
 import { StatFigure } from "@/components/stat-figure";
-import { foodsMissingMacros } from "@/lib/macros";
 import { metricColor } from "@/lib/metric-colors";
 import { ReadOnlyMealCard } from "@/components/read-only-meal-card";
 import { db } from "@/lib/db";
@@ -154,11 +152,6 @@ function FriendDayView({
             goal={calorieGoal}
             mode="remaining"
             macros={macros}
-          />
-          <MacroGapNote
-            kcal={eatenKcal}
-            {...macros}
-            foods={foodsMissingMacros(meals.flatMap((m) => m.foods))}
           />
         </div>
       </Card>

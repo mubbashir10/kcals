@@ -38,7 +38,7 @@ import { dayHasOwnActivity } from "@/lib/daily-snapshot";
 import type { ActiveResult } from "@/lib/tdee";
 import type { GoalType } from "@/lib/goal";
 import type { CalorieDisplayMode } from "@/components/calorie-ring";
-import { foodsMissingMacros, type MacroGoals } from "@/lib/macros";
+import type { MacroGoals } from "@/lib/macros";
 
 type DashboardProfile = {
   units: string;
@@ -137,11 +137,6 @@ export function DayDashboard({
             carbs: Math.round(consumed.carbs),
             fat: Math.round(consumed.fat),
           }}
-          gapFoods={foodsMissingMacros(
-            mealItems.flatMap((item) =>
-              item.kind === "real" ? item.meal.foods : []
-            )
-          )}
           macroGoals={stats.macroGoals}
           weekSummary={weekSummary}
           units={units}

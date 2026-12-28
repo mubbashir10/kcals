@@ -1,7 +1,6 @@
-// The small pieces of the macro language: the P / C / F figures, the stripe
-// showing what a meal's calories were made of, and the note that explains the
-// grey slice. Colour means the same thing here as in the ring and the hero's
-// macro columns.
+// The small pieces of the macro language: the P / C / F figures and the stripe
+// showing what a meal's calories were made of. Colour means the same thing here
+// as in the ring and the hero's macro columns.
 
 import { macroShares } from "@/lib/macros";
 import { macroParts, metricColor } from "@/lib/metric-colors";
@@ -62,60 +61,5 @@ export function MacroStripe({
           />
         ))}
     </div>
-  );
-}
-
-// Names the grey slice so it doesn't read as a glitch, and says which food it
-// came from, so a food whose macros don't add up to its calories can be found
-// and fixed rather than silently undercounted. Worded as calories the macros
-// don't cover, not as a food "with no macros": the usual culprit has some,
-// printed right on its row, just too few for its calories.
-export function MacroGapNote({
-  kcal,
-  proteinG,
-  carbsG,
-  fatG,
-  foods = [],
-  className,
-}: Nutrients & {
-  /** The foods behind the gap, from foodsMissingMacros. */
-  foods?: string[];
-  className?: string;
-}) {
-  const shares = macroShares({ kcal, proteinG, carbsG, fatG });
-  const unknownKcal = Math.round((shares?.unknown ?? 0) * kcal);
-  if (unknownKcal <= 0) return null;
-  const amount = `${unknownKcal.toLocaleString()} kcal`;
-  return (
-    <p
-      className={cn(
-        "flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground",
-        className
-      )}
-    >
-      <span
-        aria-hidden
-        className="h-2 w-2 shrink-0 rounded-full"
-        style={{ backgroundColor: metricColor.unknownMacro }}
-      />
-      <span>
-        {foods.length === 0 ? (
-          `${amount} aren't covered by macros`
-        ) : (
-          <>
-            {amount} in{" "}
-            <span className="font-medium text-foreground">{foods[0]}</span>
-            {foods.length === 2 && (
-              <>
-                {" "}and{" "}
-                <span className="font-medium text-foreground">{foods[1]}</span>
-              </>
-            )}
-            {foods.length > 2 && ` and ${foods.length - 1} other foods`}{" "}
-            aren&apos;t covered by {foods.length === 1 ? "its" : "their"} macros
-          </>
-        )}
-      </span>
-    </p>
   );
 }
