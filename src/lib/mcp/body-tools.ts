@@ -63,7 +63,7 @@ export function registerBodyTools(server: McpServer) {
     {
       title: "Get profile and goals",
       description:
-        "The user's body stats, units, timezone, goal (lose / maintain / gain / a fixed calorie target), today's calorie and macro targets, typical activity, breastfeeding setting, and default meals.",
+        "The user's name, body stats, units, timezone, goal (lose / maintain / gain / a fixed calorie target), today's calorie and macro targets, typical activity, breastfeeding setting, and default meals.",
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true },
     },
@@ -375,9 +375,14 @@ function defaultMealsOut(meals: Awaited<ReturnType<typeof listDefaultMeals>>) {
 }
 
 async function profileOut(userId: string) {
-  const [stats, defaults] = await Promise.all([statsOf(userId), listDefaultMeals()]);
+  const [stats, defaults, user] = await Promise.all([
+    statsOf(userId),
+    listDefaultMeals(),
+    db.user.findUnique({ where: { id: userId }, select: { name: true } }),
+  ]);
   const p = stats.profile;
   return {
+    name: user?.name ?? null,
     sex: p.sex,
     age: p.age,
     height_cm: p.heightCm,

@@ -47,7 +47,9 @@ model User {
   hcImports       HealthConnectImport[]
   healthSources   HealthSource[]
 
-  // AI assistants connected over MCP
+  // AI assistants connected over MCP. The handle is the last part of this
+  // user's personal link, /api/mcp/<handle>; null until they open Settings.
+  mcpHandle   String?      @unique
   oauthCodes  OAuthCode[]
   oauthGrants OAuthGrant[]
 

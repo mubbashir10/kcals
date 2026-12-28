@@ -15,9 +15,13 @@
 //   5. /api/mcp resolves the bearer to a user via verifyAccessToken below.
 //
 // There's one scope: an approved assistant can do anything the user can do in
-// the app. The consent screen says so, and Settings can disconnect it. There's
-// also one resource — the MCP endpoint — so a token's audience is checked when
-// it's requested (RFC 8707) and needn't be stored.
+// the app. The consent screen says so, and Settings can disconnect it.
+//
+// The resource is the MCP endpoint, bare or as someone's personal link
+// (/api/mcp/<handle>). A personal link only ever acts for its owner: consent
+// refuses anyone else (mayApprove), and so does the endpoint itself
+// (verifyAccessToken), which also covers a client that never named its
+// resource. So a token's audience needn't be stored.
 //
 // URLs are built on the request's own origin (getRequestOrigin in lib/site.ts):
 // clients check the issuer and resource against the host they used. CORS for
@@ -38,7 +42,7 @@ import {
 
 import { db } from "@/lib/db";
 
-export const MCP_PATH = "/api/mcp";
+const MCP_PATH = "/api/mcp";
 export const OAUTH_SCOPE = "kcals";
 
 const CODE_TTL_MS = 5 * 60_000;
@@ -65,9 +69,14 @@ function safeEqual(a: string, b: string): boolean {
   return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
+/** The MCP endpoint's path: a personal link, or the bare one without a handle. */
+export function mcpPath(handle: string | null): string {
+  return handle ? `${MCP_PATH}/${encodeURIComponent(handle)}` : MCP_PATH;
+}
+
 /** The resource identifier tokens are minted for — the MCP endpoint URL. */
-export function mcpResourceUrl(origin: string): string {
-  return `${origin}${MCP_PATH}`;
+export function mcpResourceUrl(origin: string, handle: string | null): string {
+  return `${origin}${mcpPath(handle)}`;
 }
 
 /** What an OAuth endpoint answers: an HTTP status and a JSON body. */
@@ -299,6 +308,8 @@ type AuthorizeRequest = {
   redirectUri: string;
   state: string | null;
   codeChallenge: string;
+  /** Whose personal link is being connected; null for the bare endpoint. */
+  handle: string | null;
 };
 
 type AuthorizeValidation =
@@ -354,14 +365,32 @@ export async function validateAuthorizeRequest(
 
   // RFC 8707: a token is only ever for this server's MCP endpoint.
   const resource = params.resource?.replace(/\/+$/, "");
-  if (resource && resource !== mcpResourceUrl(origin) && resource !== origin) {
-    return reject(OAuthErrorCode.InvalidTarget, "Unknown resource");
+  const bare = mcpResourceUrl(origin, null);
+  let handle: string | null = null;
+  if (resource && resource !== bare && resource !== origin) {
+    handle = resource.startsWith(`${bare}/`) ? resource.slice(bare.length + 1) : null;
+    if (!handle || !/^[a-z0-9-]+$/.test(handle)) {
+      return reject(OAuthErrorCode.InvalidTarget, "Unknown resource");
+    }
   }
 
   return {
     ok: true,
-    request: { client, redirectUri, state, codeChallenge: params.code_challenge },
+    request: { client, redirectUri, state, codeChallenge: params.code_challenge, handle },
   };
+}
+
+/**
+ * Whether this user may approve the request: anyone can for the bare endpoint,
+ * only its owner for a personal link. Without this, connecting a relative's
+ * link while signed in as yourself would quietly hook up your own diary.
+ */
+export async function mayApprove(
+  userId: string,
+  { handle }: AuthorizeRequest
+): Promise<boolean> {
+  if (!handle) return true;
+  return (await db.user.count({ where: { id: userId, mcpHandle: handle } })) > 0;
 }
 
 /** Mint the one-time code for an approved request; returns the client redirect. */
@@ -536,21 +565,32 @@ export async function exchangeToken(
 
 // ─── Resource server ────────────────────────────────────────────────────
 
-/** The bearer's AuthInfo for /api/mcp, carrying the user it acts for. */
+/**
+ * The bearer's AuthInfo for /api/mcp, carrying the user it acts for. On a
+ * personal link (`handle`), only its owner's tokens count.
+ */
 export async function verifyAccessToken(
-  token: string
+  token: string,
+  handle: string | null
 ): Promise<AuthInfo | undefined> {
   const grant = await db.oAuthGrant.findUnique({
     where: { accessTokenHash: sha256(token) },
-    select: { userId: true, clientId: true, accessExpiresAt: true },
+    select: {
+      userId: true,
+      clientId: true,
+      accessExpiresAt: true,
+      user: { select: { name: true, mcpHandle: true } },
+    },
   });
   if (!grant || grant.accessExpiresAt <= new Date()) return undefined;
+  if (handle && grant.user.mcpHandle !== handle) return undefined;
   return {
     token,
     clientId: grant.clientId,
     scopes: [OAUTH_SCOPE],
     expiresAt: Math.floor(grant.accessExpiresAt.getTime() / 1000),
-    // Read back by defineTool (lib/mcp/tool.ts) to act as this user.
-    extra: { userId: grant.userId },
+    // userId is read back by defineTool (lib/mcp/tool.ts) to act as this user;
+    // userName goes into the server's instructions.
+    extra: { userId: grant.userId, userName: grant.user.name },
   };
 }

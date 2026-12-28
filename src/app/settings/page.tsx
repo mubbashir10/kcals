@@ -7,6 +7,7 @@ import { requireProfile } from "@/lib/session";
 import type { Units } from "@/lib/bmr";
 import { formatRelativeDateInTz } from "@/lib/clock";
 import { db } from "@/lib/db";
+import { ensureMcpHandle } from "@/lib/mcp/handle";
 import { mcpResourceUrl } from "@/lib/oauth";
 import { getRequestOrigin } from "@/lib/site";
 import { AssistantSettings } from "@/components/assistant-settings";
@@ -25,7 +26,7 @@ export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
   const { userId, profile } = await requireProfile();
-  const [defaultMeals, grants, memories, requestHeaders] = await Promise.all([
+  const [defaultMeals, grants, memories, mcpHandle, requestHeaders] = await Promise.all([
     listDefaultMeals(),
     db.oAuthGrant.findMany({
       where: { userId, refreshExpiresAt: { gt: new Date() } },
@@ -37,6 +38,7 @@ export default async function SettingsPage() {
       orderBy: { updatedAt: "desc" },
       select: { id: true, phrase: true, name: true, recipe: { select: { name: true } } },
     }),
+    ensureMcpHandle(userId),
     headers(),
   ]);
   const tz = profile.timezone || "UTC";
@@ -88,7 +90,7 @@ export default async function SettingsPage() {
             }))}
           />
           <AssistantSettings
-            mcpUrl={mcpResourceUrl(getRequestOrigin(requestHeaders))}
+            mcpUrl={mcpResourceUrl(getRequestOrigin(requestHeaders), mcpHandle)}
             connections={grants.map((g) => ({
               id: g.id,
               name: g.clientName,

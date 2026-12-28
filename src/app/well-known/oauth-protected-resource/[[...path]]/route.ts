@@ -10,13 +10,18 @@ import { getRequestOrigin } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
 
-export function GET(req: Request) {
+export async function GET(
+  req: Request,
+  { params }: { params: Promise<{ path?: string[] }> }
+) {
   const origin = getRequestOrigin(req.headers);
-  // The resource is named explicitly rather than read back off the URL:
-  // there's only one, and after the rewrite the path no longer says which.
+  // The path after the well-known prefix is the resource's own, so a personal
+  // link (/api/mcp/<handle>) describes itself. Whether the handle exists isn't
+  // checked, so this can't be used to find out who has an account.
+  const [, , handle = null] = (await params).path ?? [];
   const metadata = generateProtectedResourceMetadata({
     authServerUrls: [origin],
-    resourceUrl: mcpResourceUrl(origin),
+    resourceUrl: mcpResourceUrl(origin, handle),
     additionalMetadata: {
       resource_name: "kcals",
       scopes_supported: [OAUTH_SCOPE],

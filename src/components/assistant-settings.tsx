@@ -15,8 +15,8 @@ export type AssistantConnection = {
   lastActive: string;
 };
 
-// Where an AI assistant (Claude, ChatGPT, …) gets connected: the MCP URL to
-// paste into its "add connector" screen, and the ones already connected.
+// Where an AI assistant (Claude, ChatGPT, …) gets connected: this user's
+// personal MCP URL to paste into its "add connector" screen, and the ones already connected.
 export function AssistantSettings({
   mcpUrl,
   connections,
@@ -35,7 +35,8 @@ export function AssistantSettings({
       </div>
       <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
         Let Claude, ChatGPT or any MCP app log food and read your day for you.
-        Add a custom connector with this URL, then sign in when it asks.
+        Add a custom connector with your personal link, then sign in when it
+        asks.
       </p>
 
       <div className="mt-3 flex items-center gap-2 rounded-xl bg-muted/60 py-1.5 pl-3 pr-1.5">
@@ -51,6 +52,11 @@ export function AssistantSettings({
           {copied ? "Copied" : "Copy"}
         </Button>
       </div>
+
+      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+        It only works for your account. To log for family from one assistant,
+        add each person&apos;s link as its own connector.
+      </p>
 
       {connections.length > 0 && (
         <ul className="mt-3 divide-y divide-border/60">

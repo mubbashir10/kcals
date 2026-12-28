@@ -30,7 +30,7 @@ const nextConfig: NextConfig = {
       // that RFC 9728/8414 clients try first.
       {
         source: "/.well-known/oauth-protected-resource/:path*",
-        destination: "/well-known/oauth-protected-resource",
+        destination: "/well-known/oauth-protected-resource/:path*",
       },
       {
         source: "/.well-known/oauth-authorization-server/:path*",
@@ -61,7 +61,7 @@ const nextConfig: NextConfig = {
       // doesn't cover it. Set here once, so Next's own OPTIONS replies and
       // error responses carry it too.
       ...[
-        "/api/mcp",
+        "/api/mcp/:path*",
         "/api/oauth/:path*",
         "/.well-known/oauth-protected-resource/:path*",
         "/.well-known/oauth-authorization-server/:path*",

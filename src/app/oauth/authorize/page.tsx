@@ -5,11 +5,11 @@ import { Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Logo } from "@/components/logo";
-import { validateAuthorizeRequest } from "@/lib/oauth";
+import { mayApprove, validateAuthorizeRequest } from "@/lib/oauth";
 import { getSession } from "@/lib/session";
 import { getRequestOrigin } from "@/lib/site";
 
-import { approveAuthorization, denyAuthorization } from "./actions";
+import { approveAuthorization, denyAuthorization, switchAccount } from "./actions";
 
 export const dynamic = "force-dynamic";
 
@@ -37,8 +37,24 @@ export default async function AuthorizePage({
 
   // Middleware has already sent a signed-out visitor through sign-in.
   const session = await getSession();
-  if (!session?.user) throw new Error("Not signed in");
+  if (!session?.user?.id) throw new Error("Not signed in");
   const query = new URLSearchParams(params).toString();
+
+  if (!(await mayApprove(session.user.id, result.request))) {
+    return (
+      <Message
+        title="This link is for another account"
+        body={`You're signed in as ${session.user.email}. Sign in as the person this link belongs to, or use your own link from Settings.`}
+      >
+        <form action={switchAccount} className="mt-5">
+          <input type="hidden" name="query" value={query} />
+          <Button type="submit" className="h-9 w-full rounded-full">
+            Switch account
+          </Button>
+        </form>
+      </Message>
+    );
+  }
 
   const { client, redirectUri } = result.request;
   // Where the code goes is the one thing a lookalike client can't fake, so
@@ -99,18 +115,39 @@ export default async function AuthorizePage({
               </Button>
             </form>
           </div>
+
+          <form action={switchAccount} className="mt-3 text-center">
+            <input type="hidden" name="query" value={query} />
+            <Button
+              type="submit"
+              variant="ghost"
+              size="sm"
+              className="rounded-full text-xs text-muted-foreground"
+            >
+              Use another account
+            </Button>
+          </form>
         </Card>
       </main>
     </div>
   );
 }
 
-function Message({ title, body }: { title: string; body: string }) {
+function Message({
+  title,
+  body,
+  children,
+}: {
+  title: string;
+  body: string;
+  children?: React.ReactNode;
+}) {
   return (
     <main className="mx-auto flex w-full max-w-sm flex-1 flex-col items-center justify-center px-6 py-16">
       <Card className="w-full rounded-2xl border-border/60 p-6 text-center shadow-card">
         <h1 className="font-heading text-lg font-semibold tracking-tight">{title}</h1>
         <p className="mt-2 text-sm text-muted-foreground">{body}</p>
+        {children}
       </Card>
     </main>
   );
