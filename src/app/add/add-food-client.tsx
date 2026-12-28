@@ -24,20 +24,26 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { dashedPill } from "@/lib/pill";
-import { cn, round1 } from "@/lib/utils";
+import { cn, parseNumber, round1 } from "@/lib/utils";
 import {
+  MAX_PORTION_GRAMS,
   parseMacroInput,
   roundNutrients,
   scaleFrom100g,
 } from "@/lib/nutrition";
 import {
   dataTypeLabel,
+  displayFoodName,
   extractUnitName,
-  formatGrams,
   formatQty,
   titleCase,
 } from "@/lib/food-format";
-import { useFoodSearch, type SearchFood } from "@/lib/use-food-search";
+import {
+  foodSearchStatus,
+  useFoodSearch,
+  type SearchFood,
+} from "@/lib/use-food-search";
+import { toast } from "@/lib/toast";
 import { formatTimeInTz } from "@/lib/clock";
 import { CustomFoodDialog } from "@/components/custom-food-dialog";
 import { DescribeMealLink } from "@/components/describe-meal-link";
@@ -71,6 +77,41 @@ function logOptions(target: Target, dayKey: string | null) {
     : { newMealName: target.name, newMealTime: target.time ?? null, dayKey };
 }
 
+// The search groups, "closest to the user" first: foods they've logged before,
+// then their saved foods, their recipes, friends' recipes, the shared databases
+// (reference → community → branded), and AI rows last — AI is the last resort
+// even once it's been saved. Always labelled, so the source of a hit is plain.
+const GROUP_LABELS = [
+  "Recently logged",
+  "My foods",
+  "My recipes",
+  "Friends' recipes",
+  "Reference",
+  "Community",
+  "Branded",
+  "AI-added",
+] as const;
+
+function groupLabelOf(f: Food): (typeof GROUP_LABELS)[number] {
+  switch (f.dataType) {
+    case "Recent":
+      return "Recently logged";
+    case "MyFood":
+      return "My foods";
+    case "Recipe":
+      return f.ownerName ? "Friends' recipes" : "My recipes";
+    case "Custom":
+      return "Community";
+    case "Branded":
+    case "OpenFoodFacts":
+      return "Branded";
+    case "AI":
+      return "AI-added";
+    default:
+      return "Reference";
+  }
+}
+
 export function AddFoodClient({
   meals,
   autoTargetId,
@@ -95,15 +136,14 @@ export function AddFoodClient({
 }) {
   const backHref = dayKey ? `/day/${dayKey}` : "/";
   const router = useRouter();
-  const {
-    query,
-    setQuery: updateQuery,
-    results,
-    loading,
-    error: searchError,
-    aiResult,
-    aiLoading,
-  } = useFoodSearch();
+  const search = useFoodSearch();
+  const { query, results, loading, error: searchError } = search;
+  // The query as of the last keystroke, for work that outlives a render.
+  const latestQuery = useRef("");
+  function updateQuery(next: string) {
+    latestQuery.current = next;
+    search.setQuery(next);
+  }
   const [selected, setSelected] = useState<Food | null>(null);
 
   // Deep-link "Add to meal" preselect. Open the portion sheet via an effect
@@ -133,6 +173,9 @@ export function AddFoodClient({
   // Which AI preview is mid-approval — keeps a spinner on just that row
   // while we persist it to CustomFood.
   const [approvingAiId, setApprovingAiId] = useState<number | null>(null);
+  // Previews already saved this visit → their row. Tapping one again, after
+  // cancelling the portion sheet, must not publish a second copy.
+  const approvedAi = useRef(new Map<Food, number>());
 
   // A food was logged. Close whatever dialog was open and stay put so the user
   // can keep adding. Point the target at the meal we just wrote to — for a
@@ -140,7 +183,8 @@ export function AddFoodClient({
   // another meal with the same name. Only refetch the server-rendered meal list
   // when a meal was actually created (the picker shows a chip per meal but no
   // per-meal totals, so appends leave it unchanged).
-  function handleLogged({ mealId, createdMeal }: LoggedResult) {
+  function handleLogged({ mealId, createdMeal }: LoggedResult, name: string) {
+    toast(`Added ${name}`);
     setSelected(null);
     setQuickOpen(false);
     setTarget({ kind: "existing", mealId });
@@ -175,9 +219,11 @@ export function AddFoodClient({
     // Approve = persist to CustomFood (source='AI'), then drive the
     // portion dialog against the real DB row. Logging or canceling
     // afterwards is independent — the entry is saved either way.
+    if (approvingAiId != null) return;
+    const askedFor = latestQuery.current;
     setApprovingAiId(food.fdcId);
     try {
-      const newId = await approveAiFood({
+      const newId = approvedAi.current.get(food) ?? await approveAiFood({
         name: food.name,
         kcal: food.per100g.kcal,
         proteinG: food.per100g.proteinG,
@@ -188,6 +234,9 @@ export function AddFoodClient({
         aiModel: food.aiModel,
         aiSources: food.aiSources ?? [],
       });
+      approvedAi.current.set(food, newId);
+      // Typing on moved past this food; don't open a sheet over the new search.
+      if (latestQuery.current !== askedFor) return;
       setSelected({
         ...food,
         fdcId: -newId,
@@ -197,6 +246,7 @@ export function AddFoodClient({
       });
     } catch (err) {
       console.error("AI approval failed", err);
+      toast("Couldn't save that estimate. Please try again.", "error");
     } finally {
       setApprovingAiId(null);
     }
@@ -214,9 +264,9 @@ export function AddFoodClient({
           >
             <ArrowLeft className="h-4 w-4" />
           </AppLink>
-          <span className="text-sm font-semibold tracking-tight">
+          <h1 className="font-sans text-sm font-semibold tracking-tight">
             Add food
-          </span>
+          </h1>
         </div>
       </header>
 
@@ -270,118 +320,48 @@ export function AddFoodClient({
           />
         </div>
 
+        <p role="status" className="sr-only">
+          {foodSearchStatus(search)}
+        </p>
+
         <div className="mt-6">
           {loading && <SourceLadder />}
 
           {!loading && searchError && (
-            <p className="px-1 text-sm text-destructive">{searchError}</p>
+            <p role="alert" className="px-1 text-sm text-destructive">
+              {searchError}
+            </p>
           )}
 
           {!loading && !searchError && query.trim().length >= 2 && results.length === 0 && (
             <NoMatchesBlock
               query={query.trim()}
-              aiLoading={aiLoading}
-              aiResult={aiResult}
+              aiLoading={search.aiLoading}
+              aiResult={search.aiResult}
+              aiError={search.aiError}
               approvingAiId={approvingAiId}
               onSelectAi={onResultSelect}
               onQuickAdd={() => setQuickOpen(true)}
             />
           )}
 
-          {!loading && results.length > 0 && (() => {
-            const recent = results.filter((f) => f.dataType === "Recent");
-            const myFoods = results.filter((f) => f.dataType === "MyFood");
-            const recipes = results.filter(
-              (f) => f.dataType === "Recipe" && !f.ownerName
-            );
-            const friendRecipes = results.filter(
-              (f) => f.dataType === "Recipe" && f.ownerName
-            );
-            const custom = results.filter((f) => f.dataType === "Custom");
-            const branded = results.filter(
-              (f) => f.dataType === "Branded" || f.dataType === "OpenFoodFacts"
-            );
-            const whole = results.filter(
-              (f) =>
-                f.dataType !== "Recent" &&
-                f.dataType !== "MyFood" &&
-                f.dataType !== "Recipe" &&
-                f.dataType !== "Custom" &&
-                f.dataType !== "Branded" &&
-                f.dataType !== "OpenFoodFacts" &&
-                f.dataType !== "AI"
-            );
-            const aiCommunity = results.filter((f) => f.dataType === "AI");
-            // Always show group labels so the source of every hit is
-            // visible — the user explicitly asked to see which DB each
-            // result came from, even when only one group matched.
-            const showLabels = true;
-
-            // "Closest to the user" first: foods they've logged before,
-            // then their saved foods, their recipes, friends' recipes, the
-            // shared databases (reference → community → branded), and AI
-            // rows last — AI is the last resort even once it's been saved.
-            return (
-              <div className="space-y-6">
-                {recent.length > 0 && (
-                  <ResultGroup
-                    label={showLabels ? "Recently logged" : null}
-                    foods={recent}
-                    onSelect={onResultSelect}
-                  />
-                )}
-                {myFoods.length > 0 && (
-                  <ResultGroup
-                    label={showLabels ? "My foods" : null}
-                    foods={myFoods}
-                    onSelect={onResultSelect}
-                  />
-                )}
-                {recipes.length > 0 && (
-                  <ResultGroup
-                    label={showLabels ? "My recipes" : null}
-                    foods={recipes}
-                    onSelect={onResultSelect}
-                  />
-                )}
-                {friendRecipes.length > 0 && (
-                  <ResultGroup
-                    label={showLabels ? "Friends' recipes" : null}
-                    foods={friendRecipes}
-                    onSelect={onResultSelect}
-                  />
-                )}
-                {whole.length > 0 && (
-                  <ResultGroup
-                    label={showLabels ? "Reference" : null}
-                    foods={whole}
-                    onSelect={onResultSelect}
-                  />
-                )}
-                {custom.length > 0 && (
-                  <ResultGroup
-                    label={showLabels ? "Community" : null}
-                    foods={custom}
-                    onSelect={onResultSelect}
-                  />
-                )}
-                {branded.length > 0 && (
-                  <ResultGroup
-                    label={showLabels ? "Branded" : null}
-                    foods={branded}
-                    onSelect={onResultSelect}
-                  />
-                )}
-                {aiCommunity.length > 0 && (
-                  <ResultGroup
-                    label={showLabels ? "AI-added" : null}
-                    foods={aiCommunity}
-                    onSelect={onResultSelect}
-                  />
-                )}
-              </div>
-            );
-          })()}
+          {!loading && results.length > 0 && (
+            <div className="space-y-6">
+              {GROUP_LABELS.map((label) => {
+                const foods = results.filter((f) => groupLabelOf(f) === label);
+                return (
+                  foods.length > 0 && (
+                    <ResultGroup
+                      key={label}
+                      label={label}
+                      foods={foods}
+                      onSelect={onResultSelect}
+                    />
+                  )
+                );
+              })}
+            </div>
+          )}
 
           {query.trim().length < 2 && <EmptyState />}
         </div>
@@ -451,7 +431,11 @@ function MealTargetPicker({
         <div className="h-px flex-1 bg-border/60" />
       </div>
 
-      <div className="-mx-2 flex flex-wrap gap-2 px-2">
+      <div
+        role="group"
+        aria-label="Meal to add to"
+        className="-mx-2 flex flex-wrap gap-2 px-2"
+      >
         {meals.map((m) => {
           const active = target.kind === "existing" && target.mealId === m.id;
           const time = formatTimeInTz(m.loggedAt, timezone);
@@ -459,11 +443,12 @@ function MealTargetPicker({
             <button
               key={m.id}
               type="button"
+              aria-pressed={active}
               onClick={() => onChange({ kind: "existing", mealId: m.id })}
               className={cn(
                 "inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all",
                 active
-                  ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
+                  ? "border-transparent bg-grad-primary text-white shadow-glow"
                   : "border-border/60 bg-card text-foreground/80 hover:border-border hover:text-foreground"
               )}
             >
@@ -471,7 +456,7 @@ function MealTargetPicker({
               <span
                 className={cn(
                   "tabular-nums",
-                  active ? "text-background/70" : "text-muted-foreground"
+                  active ? "text-white/90" : "text-muted-foreground"
                 )}
               >
                 {time}
@@ -481,6 +466,7 @@ function MealTargetPicker({
         })}
         <button
           type="button"
+          aria-pressed={isNew}
           onClick={() =>
             onChange(
               target.kind === "new"
@@ -491,7 +477,7 @@ function MealTargetPicker({
           className={cn(
             "inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all",
             isNew
-              ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
+              ? "border-transparent bg-grad-primary text-white shadow-glow"
               : "border-dashed border-border bg-transparent text-foreground/80 hover:border-foreground/40 hover:text-foreground"
           )}
         >
@@ -504,6 +490,7 @@ function MealTargetPicker({
         <div className="pt-1">
           <Input
             value={target.name}
+            aria-label="New meal name"
             onChange={(e) => onChange({ ...target, name: e.target.value })}
             placeholder={suggestedNewMealName}
             className="h-9 rounded-full border-border/60 bg-card text-sm"
@@ -519,23 +506,21 @@ function ResultGroup({
   foods,
   onSelect,
 }: {
-  label: string | null;
+  label: string;
   foods: Food[];
   onSelect: (f: Food) => void;
 }) {
   return (
     <section>
-      {label && (
-        <div className="mb-2 flex items-center gap-2 px-1">
-          <span className="text-xs font-medium text-muted-foreground">
-            {label}
-          </span>
-          <span className="text-[10px] tabular-nums text-muted-foreground/60">
-            {foods.length}
-          </span>
-          <div className="h-px flex-1 bg-border/60" />
-        </div>
-      )}
+      <div className="mb-2 flex items-center gap-2 px-1">
+        <h2 className="font-sans text-xs font-medium text-muted-foreground">
+          {label}
+        </h2>
+        <span className="text-[10px] tabular-nums text-muted-foreground">
+          {foods.length}
+        </span>
+        <div className="h-px flex-1 bg-border/60" />
+      </div>
       <ul className="space-y-2">
         {foods.map((f) => (
           <ResultRow key={f.fdcId} food={f} onSelect={onSelect} />
@@ -566,7 +551,7 @@ function ResultRow({
               <Sparkles className="h-3 w-3 shrink-0 text-foreground/60" />
             )}
             <p className="truncate text-sm font-medium">
-              {f.dataType === "Recipe" ? f.name : titleCase(f.name)}
+              {displayFoodName(f)}
             </p>
           </div>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -589,7 +574,7 @@ function ResultRow({
               kcal/100g
             </div>
           </div>
-          <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-primary-foreground">
+          <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-white">
             <Plus className="h-3.5 w-3.5" />
           </div>
         </div>
@@ -602,6 +587,7 @@ function NoMatchesBlock({
   query,
   aiLoading,
   aiResult,
+  aiError,
   approvingAiId,
   onSelectAi,
   onQuickAdd,
@@ -609,6 +595,7 @@ function NoMatchesBlock({
   query: string;
   aiLoading: boolean;
   aiResult: Food | null;
+  aiError: string | null;
   approvingAiId: number | null;
   onSelectAi: (f: Food) => void;
   onQuickAdd: () => void;
@@ -650,7 +637,7 @@ function NoMatchesBlock({
             pending={approvingAiId === aiResult.fdcId}
             onSelect={onSelectAi}
           />
-          <p className="px-1 text-[11px] leading-relaxed text-muted-foreground/70">
+          <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">
             Generated from web search. Tap to save to the community library and
             log a portion — double-check the numbers before relying on them.
           </p>
@@ -659,10 +646,16 @@ function NoMatchesBlock({
 
       {!aiLoading && !aiResult && (
         <div className="space-y-2">
-          <p className="text-muted-foreground">
-            Couldn&rsquo;t find &ldquo;{query}&rdquo; in our databases or via
-            web search.
-          </p>
+          {aiError ? (
+            <p role="alert" className="text-destructive">
+              Nothing in our databases for &ldquo;{query}&rdquo;. {aiError}
+            </p>
+          ) : (
+            <p className="text-muted-foreground">
+              Couldn&rsquo;t find &ldquo;{query}&rdquo; in our databases or via
+              web search.
+            </p>
+          )}
           <button
             type="button"
             onClick={onQuickAdd}
@@ -718,7 +711,7 @@ function AiResultRow({
             kcal/100g
           </div>
         </div>
-        <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-primary-foreground">
+        <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-white">
           {pending ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
@@ -774,13 +767,17 @@ function EmptyState() {
       <p className="text-sm text-muted-foreground">
         Search foods
       </p>
-      <p className="mt-1 text-xs text-muted-foreground/70">
+      <p className="mt-1 text-xs text-muted-foreground">
         Your recent foods, saved foods, and recipes first — then whole
         foods, USDA, Open Food Facts, and community-added foods.
       </p>
     </Card>
   );
 }
+
+/** Grams as shown in the field: one decimal, the precision we store. A whole
+ *  number would open a 0.4 g pinch as "0" and log a 2.5 g one as 3. */
+const gramsText = (n: number) => String(round1(n));
 
 type MealPicker = {
   meals: MealOption[];
@@ -801,7 +798,7 @@ function PortionDialog({
   target: Target;
   dayKey: string | null;
   onClose: () => void;
-  onLogged: (result: LoggedResult) => void;
+  onLogged: (result: LoggedResult, name: string) => void;
   mealPicker?: MealPicker | null;
 }) {
   return (
@@ -832,7 +829,7 @@ function PortionForm({
   food: Food;
   target: Target;
   dayKey: string | null;
-  onLogged: (result: LoggedResult) => void;
+  onLogged: (result: LoggedResult, name: string) => void;
   mealPicker?: MealPicker | null;
 }) {
   const servingG =
@@ -843,7 +840,7 @@ function PortionForm({
   // can type into; we mirror it back to grams on change. We keep both as
   // separate strings so partial inputs like "1." don't get clobbered.
   const [grams, setGrams] = useState<string>(() =>
-    servingG ? formatGrams(servingG) : "100"
+    servingG ? gramsText(servingG) : "100"
   );
   const [qtyStr, setQtyStr] = useState<string>(() => (servingG ? "1" : ""));
   const [pending, startTransition] = useTransition();
@@ -852,30 +849,31 @@ function PortionForm({
   function onGramsChange(s: string) {
     setGrams(s);
     if (!servingG) return;
-    const n = parseFloat(s);
-    if (Number.isFinite(n) && n >= 0) {
-      setQtyStr(formatQty(n / servingG));
-    } else {
-      setQtyStr("");
-    }
+    const n = parseNumber(s);
+    setQtyStr(n != null && n >= 0 ? formatQty(n / servingG) : "");
   }
 
   function onQtyChange(s: string) {
     setQtyStr(s);
     if (!servingG) return;
-    const n = parseFloat(s);
-    if (Number.isFinite(n) && n >= 0) {
-      setGrams(formatGrams(n * servingG));
-    }
+    const n = parseNumber(s);
+    // Blank grams, not the last ones: those would be logged under a quantity
+    // that no longer says so.
+    setGrams(n != null && n >= 0 ? gramsText(n * servingG) : "");
   }
 
-  const g = parseFloat(grams);
-  const valid = Number.isFinite(g) && g > 0 && g < 5000;
+  const g = round1(parseNumber(grams) ?? 0);
+  const valid = g > 0 && g <= MAX_PORTION_GRAMS;
+  const hint =
+    grams.trim() === "" || valid
+      ? null
+      : `Enter a weight up to ${MAX_PORTION_GRAMS.toLocaleString()} g.`;
   const computed = scaleFrom100g(food.per100g, valid ? g : 0);
 
   function onLog() {
-    if (!valid) return;
+    if (!valid || pending) return;
     const isRecipe = food.dataType === "Recipe";
+    const name = displayFoodName(food);
     setError(null);
     startTransition(async () => {
       try {
@@ -885,16 +883,14 @@ function PortionForm({
             // back is the separate recipeId field.
             fdcId: isRecipe ? null : food.fdcId,
             recipeId: isRecipe ? food.recipeId ?? null : null,
-            // Preserve the user's recipe name verbatim — titleCase mangles
-            // brand-y or stylized capitalization the user typed in.
-            name: isRecipe ? food.name : titleCase(food.name),
+            name,
             brand: food.brand,
-            grams: round1(g),
+            grams: g,
             ...roundNutrients(computed),
           },
           logOptions(target, dayKey)
         );
-        onLogged(result);
+        onLogged(result, name);
       } catch (err) {
         // A failed log means the food didn't save; show it so the user doesn't
         // retry blindly and pile up empty meals.
@@ -907,7 +903,7 @@ function PortionForm({
   return (
     <>
       <DialogTitle className="pr-6 text-base font-semibold leading-tight">
-        {food.dataType === "Recipe" ? food.name : titleCase(food.name)}
+        {displayFoodName(food)}
       </DialogTitle>
       {food.dataType === "AI" ? (
         <DialogDescription className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -942,8 +938,8 @@ function PortionForm({
               Serving
             </Label>
             {servingG && unitLabel && (
-              <span className="text-[10px] text-muted-foreground/70">
-                1 {unitLabel} = {formatGrams(servingG)}g
+              <span className="text-[10px] text-muted-foreground">
+                1 {unitLabel} = {gramsText(servingG)}g
               </span>
             )}
           </div>
@@ -952,6 +948,7 @@ function PortionForm({
               <div className="relative">
                 <Input
                   id="qty"
+                  aria-label={`Quantity in ${unitLabel}`}
                   inputMode="decimal"
                   value={qtyStr}
                   onChange={(e) => onQtyChange(e.target.value)}
@@ -966,6 +963,9 @@ function PortionForm({
                   id="grams"
                   inputMode="decimal"
                   value={grams}
+                  aria-label="Weight in grams"
+                  aria-invalid={hint ? true : undefined}
+                  aria-describedby={hint ? "grams-hint" : undefined}
                   onChange={(e) => onGramsChange(e.target.value)}
                   className="pr-8 text-lg"
                 />
@@ -980,6 +980,9 @@ function PortionForm({
                 id="grams"
                 inputMode="decimal"
                 value={grams}
+                aria-label="Weight in grams"
+                aria-invalid={hint ? true : undefined}
+                aria-describedby={hint ? "grams-hint" : undefined}
                 onChange={(e) => onGramsChange(e.target.value)}
                 className="pr-12 text-lg"
               />
@@ -987,6 +990,11 @@ function PortionForm({
                 g
               </span>
             </div>
+          )}
+          {hint && (
+            <p id="grams-hint" className="text-xs text-destructive">
+              {hint}
+            </p>
           )}
         </div>
 
@@ -1035,7 +1043,7 @@ function QuickAddDialog({
   target: Target;
   dayKey: string | null;
   onClose: () => void;
-  onLogged: (result: LoggedResult) => void;
+  onLogged: (result: LoggedResult, name: string) => void;
 }) {
   const [kcal, setKcal] = useState("");
   const [label, setLabel] = useState("");
@@ -1045,8 +1053,11 @@ function QuickAddDialog({
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
 
-  const k = parseFloat(kcal);
-  const validKcal = Number.isFinite(k) && k > 0 && k < 10000;
+  // Zero counts: a black coffee or a diet drink is worth writing down.
+  const k = parseNumber(kcal);
+  const validKcal = k != null && k >= 0 && k < 10000;
+  const kcalHint =
+    kcal.trim() === "" || validKcal ? null : "Enter a number from 0 to 9,999.";
 
   function reset() {
     setKcal("");
@@ -1065,17 +1076,16 @@ function QuickAddDialog({
   }
 
   function submit() {
-    if (!validKcal) return;
-    const trimmedLabel = label.trim();
+    if (!validKcal || pending) return;
+    // The generic name keeps the meal-card row reading cleanly.
+    const name = label.trim() || "Quick add";
     setError(null);
     startTransition(async () => {
       try {
         const result = await logFood(
           {
             fdcId: null,
-            // Save with name = label if given, otherwise the generic
-            // "Quick add" so the meal-card row reads cleanly.
-            name: trimmedLabel.length > 0 ? trimmedLabel : "Quick add",
+            name,
             brand: null,
             grams: 0, // sentinel: "kcal-only, no portion"
             kcal: round1(k),
@@ -1089,7 +1099,7 @@ function QuickAddDialog({
         // fields here — otherwise the next "quick add" reopens pre-filled with
         // what was just logged.
         reset();
-        onLogged(result);
+        onLogged(result, name);
       } catch (err) {
         // Surface a failed add so it isn't mistaken for "nothing happened."
         console.error(err);
@@ -1120,7 +1130,9 @@ function QuickAddDialog({
             <div className="relative">
               <Input
                 id="qa-kcal"
-                inputMode="numeric"
+                inputMode="decimal"
+                aria-invalid={kcalHint ? true : undefined}
+                aria-describedby={kcalHint ? "qa-kcal-hint" : undefined}
                 autoFocus
                 value={kcal}
                 onChange={(e) => setKcal(e.target.value)}
@@ -1137,6 +1149,11 @@ function QuickAddDialog({
                 kcal
               </span>
             </div>
+            {kcalHint && (
+              <p id="qa-kcal-hint" className="text-xs text-destructive">
+                {kcalHint}
+              </p>
+            )}
           </div>
 
           <div className="space-y-2">
@@ -1145,7 +1162,7 @@ function QuickAddDialog({
               className="text-xs font-medium text-muted-foreground"
             >
               Label
-              <span className="ml-1 text-muted-foreground/60">
+              <span className="ml-1 text-muted-foreground">
                 (optional)
               </span>
             </Label>
@@ -1158,28 +1175,31 @@ function QuickAddDialog({
           </div>
 
           <div className="space-y-2">
-            <Label className="text-xs font-medium text-muted-foreground">
+            <p className="text-xs font-medium text-muted-foreground">
               Macros
-              <span className="ml-1 text-muted-foreground/60">
+              <span className="ml-1 text-muted-foreground">
                 (optional)
               </span>
-            </Label>
+            </p>
             <div className="grid grid-cols-3 gap-2">
               <MacroInput
                 id="qa-protein"
                 label="P"
+                name="Protein"
                 value={protein}
                 onChange={setProtein}
               />
               <MacroInput
                 id="qa-carbs"
                 label="C"
+                name="Carbs"
                 value={carbs}
                 onChange={setCarbs}
               />
               <MacroInput
                 id="qa-fat"
                 label="F"
+                name="Fat"
                 value={fat}
                 onChange={setFat}
               />
@@ -1217,11 +1237,14 @@ function QuickAddDialog({
 function MacroInput({
   id,
   label,
+  name,
   value,
   onChange,
 }: {
   id: string;
   label: string;
+  /** What the letter stands for, for screen readers. */
+  name: string;
   value: string;
   onChange: (v: string) => void;
 }) {
@@ -1229,6 +1252,7 @@ function MacroInput({
     <div className="relative">
       <Input
         id={id}
+        aria-label={`${name} in grams`}
         inputMode="decimal"
         value={value}
         onChange={(e) => onChange(e.target.value)}
@@ -1279,8 +1303,11 @@ function Stat({
 }
 
 function formatAddedAt(iso: string) {
-  const ms = Date.now() - new Date(iso).getTime();
-  const days = Math.floor(ms / (24 * 60 * 60 * 1000));
+  // Calendar days, not 24-hour ones: last night was yesterday.
+  const midnight = (d: Date) => new Date(d).setHours(0, 0, 0, 0);
+  const days = Math.round(
+    (midnight(new Date()) - midnight(new Date(iso))) / (24 * 60 * 60 * 1000)
+  );
   if (days < 1) return "today";
   if (days < 2) return "yesterday";
   if (days < 30) return `${days}d ago`;

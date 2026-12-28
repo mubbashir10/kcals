@@ -1,8 +1,8 @@
 "use client";
 
-import { useTransition } from "react";
 import { Ruler } from "lucide-react";
 
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import { setUnits } from "@/app/actions/widgets";
 import type { UnitsPreference } from "@/lib/widget-order";
@@ -13,13 +13,11 @@ const UNITS: { value: UnitsPreference; label: string; hint: string }[] = [
 ];
 
 export function UnitsSettings({ initial }: { initial: UnitsPreference }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   function set(next: UnitsPreference) {
     if (next === initial) return;
-    startTransition(async () => {
-      await setUnits(next);
-    });
+    save(() => setUnits(next));
   }
 
   return (
@@ -32,6 +30,8 @@ export function UnitsSettings({ initial }: { initial: UnitsPreference }) {
         </span>
       </div>
       <div
+        role="group"
+        aria-label="Units"
         className={cn(
           "inline-flex w-full rounded-full bg-muted p-1",
           pending && "opacity-60"
@@ -43,6 +43,7 @@ export function UnitsSettings({ initial }: { initial: UnitsPreference }) {
             <button
               key={value}
               type="button"
+              aria-pressed={active}
               onClick={() => set(value)}
               disabled={pending}
               className={cn(
@@ -54,10 +55,7 @@ export function UnitsSettings({ initial }: { initial: UnitsPreference }) {
             >
               <span>{label}</span>
               <span
-                className={cn(
-                  "text-[10px] font-normal",
-                  active ? "text-muted-foreground" : "text-muted-foreground/70"
-                )}
+                className="text-[10px] font-normal text-muted-foreground"
               >
                 {hint}
               </span>

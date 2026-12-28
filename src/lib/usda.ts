@@ -1,7 +1,8 @@
 // USDA FoodData Central client. Server-side only.
 // Docs: https://fdc.nal.usda.gov/api-guide.html
 
-import { per100gOf, type Nutrients } from "@/lib/nutrition";
+import { plausiblePer100g, type Nutrients } from "@/lib/nutrition";
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
 import { unstable_cache } from "next/cache";
 
 const BASE = "https://api.nal.usda.gov/fdc/v1";
@@ -59,13 +60,15 @@ type FdcAbridgedFood = {
 function pickNutrient(
   nutrients: FdcAbridgedFood["foodNutrients"],
   numbers: string | readonly string[]
-): number {
+): number | null {
   const list = Array.isArray(numbers) ? numbers : [numbers as string];
+  let zero: number | null = null;
   for (const n of list) {
-    const match = nutrients.find((x) => x.number === n);
-    if (match?.amount != null && match.amount > 0) return match.amount;
+    const amount = nutrients.find((x) => x.number === n)?.amount;
+    if (amount != null && amount > 0) return amount;
+    if (amount === 0) zero = 0;
   }
-  return 0;
+  return zero; // stated as zero, or null when it isn't stated at all
 }
 
 function gramsFromServing(
@@ -74,7 +77,8 @@ function gramsFromServing(
 ): number | null {
   if (!size || !unit) return null;
   const u = unit.toLowerCase();
-  if (u === "g" || u === "gram" || u === "grams") return size;
+  // GRM is the GS1 code newer Branded entries use.
+  if (u === "g" || u === "gram" || u === "grams" || u === "grm") return size;
   if (u === "mg") return size / 1000;
   if (u === "kg") return size * 1000;
   return null;
@@ -88,6 +92,7 @@ function gramsFromServing(
 // certainty. Without this a 3-token query (4 parallel calls, all of which
 // must land) failed 100% of the time.
 const USDA_ATTEMPTS = 4;
+const USDA_TIMEOUT_MS = 4_000;
 
 async function usdaFetch(
   url: string | URL,
@@ -96,7 +101,7 @@ async function usdaFetch(
   let last: unknown;
   for (let attempt = 1; attempt <= USDA_ATTEMPTS; attempt++) {
     try {
-      const res = await fetch(url, init);
+      const res = await fetchWithTimeout(url, USDA_TIMEOUT_MS, init);
       if (res.ok) return res;
       // A 403 (bad/over-quota key) or other 4xx won't fix itself — fail
       // fast rather than burning three more calls against the rate limit.
@@ -146,12 +151,14 @@ async function fdcSearchOne(
  * canonical rows would never be in the pool — the search would return
  * only branded entries that literally have the spaced form.
  *
- * For an N-token query we fire 1 strict + (N-1) variants in parallel,
- * each joining one adjacent token pair. Dedupe by fdcId, preserving the
+ * For an N-token query we fire 1 strict + up to MAX_JOIN_VARIANTS variants
+ * in parallel, each joining one adjacent token pair. Dedupe by fdcId, preserving the
  * first occurrence so the strict-match results lead before the
  * compound-form ones (a tiebreaker that's later mostly irrelevant since
  * scoreResult re-ranks the merged pool anyway).
  */
+const MAX_JOIN_VARIANTS = 4;
+
 async function fdcSearchMulti(
   query: string,
   pageSize: number,
@@ -160,7 +167,7 @@ async function fdcSearchMulti(
   const tokens = query.split(/\s+/).filter((t) => t.length > 0);
   const queries: string[] = [query];
   if (tokens.length >= 2) {
-    for (let i = 0; i < tokens.length - 1; i++) {
+    for (let i = 0; i < Math.min(tokens.length - 1, MAX_JOIN_VARIANTS); i++) {
       queries.push(
         [
           ...tokens.slice(0, i),
@@ -172,20 +179,19 @@ async function fdcSearchMulti(
   }
 
   // allSettled, not all: the join variants are an enrichment pass, so one
-  // of them failing should cost us those extra rows, not the whole search.
-  // Only a clean sweep of failures is a real error worth propagating.
+  // of them failing should cost us those extra rows, not the whole search. The
+  // strict query is the search: without it the rest is a partial answer that
+  // would be cached for an hour.
   const settled = await Promise.allSettled(
     queries.map((q) => fdcSearchOne(q, pageSize, apiKey))
   );
+  if (settled[0].status === "rejected") throw settled[0].reason;
   const responses = settled
     .filter(
       (r): r is PromiseFulfilledResult<FdcSearchResponse> =>
         r.status === "fulfilled"
     )
     .map((r) => r.value);
-  if (responses.length === 0) {
-    throw (settled[0] as PromiseRejectedResult).reason;
-  }
 
   const seen = new Set<number>();
   const merged: FdcSearchFood[] = [];
@@ -328,7 +334,8 @@ function scoreResult(
 // queries don't re-hit the USDA API for every user keystroke.
 export const searchFoods = unstable_cache(
   searchFoodsUncached,
-  ["usda-search-foods"],
+  // v2: branded values are no longer rescaled, so v1 results are wrong.
+  ["usda-search-foods-v2"],
   { revalidate: 3600, tags: ["usda-search"] }
 );
 
@@ -364,23 +371,24 @@ async function searchFoodsUncached(
   const byId = new Map(details.map((d) => [d.fdcId, d]));
 
   return ranked
-    .map((f) => {
+    .flatMap((f) => {
       const detail = byId.get(f.fdcId);
       const nutrients = detail?.foodNutrients ?? [];
 
-      const isBranded = f.dataType?.toLowerCase().includes("branded");
+      const kcal = pickNutrient(nutrients, NUM.ENERGY_KCAL);
+      if (kcal == null) return [];
+
       const servingG = gramsFromServing(f.servingSize, f.servingSizeUnit);
 
-      const raw = {
-        kcal: pickNutrient(nutrients, NUM.ENERGY_KCAL),
-        proteinG: pickNutrient(nutrients, NUM.PROTEIN),
-        carbsG: pickNutrient(nutrients, NUM.CARBS),
-        fatG: pickNutrient(nutrients, NUM.FAT),
+      // Every data type here is per 100g already, Branded included: only the
+      // `labelNutrients` of the full-detail endpoint is per serving.
+      const per100g: Nutrients = {
+        kcal,
+        proteinG: pickNutrient(nutrients, NUM.PROTEIN) ?? 0,
+        carbsG: pickNutrient(nutrients, NUM.CARBS) ?? 0,
+        fatG: pickNutrient(nutrients, NUM.FAT) ?? 0,
       };
-
-      // Branded entries report per serving; everything else is already per 100g.
-      const per100g =
-        (isBranded && per100gOf(raw, servingG ?? 0)) || raw;
+      if (!plausiblePer100g(per100g)) return [];
 
       return {
         fdcId: f.fdcId,
@@ -391,8 +399,5 @@ async function searchFoodsUncached(
         servingSizeG: servingG,
         servingLabel: f.householdServingFullText ?? null,
       };
-    })
-    // Drop entries with missing or physically-impossible energy values.
-    // Real food caps around 900 kcal/100g (pure fat ≈ 884).
-    .filter((f) => f.per100g.kcal > 0 && f.per100g.kcal <= 900);
+    });
 }

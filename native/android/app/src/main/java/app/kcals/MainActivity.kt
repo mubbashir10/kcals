@@ -9,7 +9,9 @@ import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.os.SystemClock
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -113,6 +115,9 @@ class MainActivity : BridgeActivity() {
         // HEALTH_SYNC_DAYS in src/lib/health-sync.ts — the server bounds it too.
         private const val SYNC_DAYS = 7L
 
+        // The least time between two syncs triggered by the app gaining focus.
+        private const val FOCUS_SYNC_INTERVAL_MS = 10 * 60_000L
+
         // Health Connect caps how much one insert call may carry; chunk well
         // below it so even a years-long weight history exports fine.
         private const val INSERT_CHUNK = 500
@@ -214,8 +219,11 @@ class MainActivity : BridgeActivity() {
         } catch (ignored: Exception) {
         }
 
-        // Inspectable WebView (this build is debuggable).
-        WebView.setWebContentsDebuggingEnabled(true)
+        // Inspectable WebView (Chrome DevTools) only in a debuggable build —
+        // see debuggableRelease in app/build.gradle.
+        WebView.setWebContentsDebuggingEnabled(
+            applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        )
 
         // Pass null so the WebView never restores its last URL — always load
         // server.url fresh so Capacitor injects its bridge into the load.
@@ -268,8 +276,18 @@ class MainActivity : BridgeActivity() {
         // Coming back to a stranded app is the most common way this is noticed
         // — the network that failed is usually long gone by now, so just retry.
         retryNow()
-        trySyncHealth()
+        // Focus also returns when the notification shade closes, and each pass
+        // re-reads and re-posts the lot. "Sync now", a weigh-in saved in the
+        // web UI and a fresh permission grant don't wait for this.
+        if (SystemClock.elapsedRealtime() - lastSyncAt >= FOCUS_SYNC_INTERVAL_MS) {
+            trySyncHealth()
+        }
     }
+
+    // When a pass last got as far as reading Health Connect. A pass that found
+    // nobody signed in or sync switched off doesn't count, so signing in syncs
+    // on the next focus rather than minutes later.
+    private var lastSyncAt = -FOCUS_SYNC_INTERVAL_MS
 
     // On each launch/resume: if the user has the integration switched on, Health
     // Connect is available, and we're permitted, read the recent days' totals
@@ -289,6 +307,7 @@ class MainActivity : BridgeActivity() {
                     Log.i(TAG, "Health Connect sync disabled for this account")
                     return@launch
                 }
+                lastSyncAt = SystemClock.elapsedRealtime()
                 val client = HealthConnectClient.getOrCreate(this@MainActivity)
                 val granted = client.permissionController.getGrantedPermissions()
                 if (granted.containsAll(activityPerms)) {

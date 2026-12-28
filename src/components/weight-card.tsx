@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useState } from "react";
 import {
   Download,
   EyeOff,
@@ -47,7 +47,8 @@ import {
 import { parseWeightCsv } from "@/lib/weight-csv";
 import { formatShortDateInTz } from "@/lib/clock";
 import { nudgeMeasurementSync } from "@/lib/native";
-import { round1 } from "@/lib/utils";
+import { useSave } from "@/lib/use-save";
+import { parseFiniteNumber, round1 } from "@/lib/utils";
 import { importWeightLogs, logWeight } from "@/app/actions/weight";
 import { setWidgetState } from "@/app/actions/widgets";
 import { metricColor } from "@/lib/metric-colors";
@@ -57,12 +58,20 @@ export type WeightCardProps = {
   delta7dKg: number | null;
   units: Units;
   timezone: string;
+  /** Day a new weigh-in is for. `null`/omitted means now. */
+  dayKey?: string | null;
 };
 
-export function WeightCard({ latest, delta7dKg, units, timezone }: WeightCardProps) {
+export function WeightCard({
+  latest,
+  delta7dKg,
+  units,
+  timezone,
+  dayKey = null,
+}: WeightCardProps) {
   const [open, setOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [, startStateTransition] = useTransition();
+  const [, save] = useSave();
 
   const display = latest ? displayWeight(latest.weightKg, units) : null;
   const deltaDisplay =
@@ -74,9 +83,7 @@ export function WeightCard({ latest, delta7dKg, units, timezone }: WeightCardPro
       : null;
 
   function hide() {
-    startStateTransition(async () => {
-      await setWidgetState("weight", "hidden");
-    });
+    save(() => setWidgetState("weight", "hidden"));
   }
 
   return (
@@ -212,81 +219,78 @@ export function WeightCard({ latest, delta7dKg, units, timezone }: WeightCardPro
         )}
       </Card>
 
-      <LogWeightDialog
-        open={open}
-        onOpenChange={setOpen}
-        units={units}
-        initialKg={latest?.weightKg ?? null}
-      />
-      <WeightImportDialog
-        open={importOpen}
-        onOpenChange={setImportOpen}
-        defaultUnit={units === "imperial" ? "lb" : "kg"}
-      />
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="rounded-2xl sm:max-w-sm">
+          <LogWeightForm
+            units={units}
+            initialKg={latest?.weightKg ?? null}
+            dayKey={dayKey}
+            onSaved={() => setOpen(false)}
+          />
+        </DialogContent>
+      </Dialog>
+      <Dialog open={importOpen} onOpenChange={setImportOpen}>
+        <DialogContent className="rounded-2xl sm:max-w-md">
+          <WeightImportForm defaultUnit={units === "imperial" ? "lb" : "kg"} />
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
 
-function LogWeightDialog({
-  open,
-  onOpenChange,
+// The two forms below are rendered inside their dialog's popup, which only
+// exists while the dialog is open. So each opening starts them fresh, whichever
+// way it was opened.
+function LogWeightForm({
   units,
   initialKg,
+  dayKey,
+  onSaved,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   units: Units;
   initialKg: number | null;
+  dayKey: string | null;
+  onSaved: () => void;
 }) {
   // Prefill with the user's most recent weight in their unit
-  const initialDisplay =
+  const [value, setValue] = useState(() =>
     initialKg != null
-      ? round1(units === "metric" ? initialKg : kgToLb(initialKg))
-      : "";
-
-  const [value, setValue] = useState(String(initialDisplay));
+      ? String(round1(units === "metric" ? initialKg : kgToLb(initialKg)))
+      : ""
+  );
   const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
-
-  function onOpen(next: boolean) {
-    if (next) {
-      setValue(String(initialDisplay));
-      setError(null);
-    }
-    onOpenChange(next);
-  }
+  const [pending, save] = useSave();
 
   function onSave() {
     setError(null);
-    const num = parseFloat(value);
-    if (!Number.isFinite(num) || num <= 0) {
+    const num = parseFiniteNumber(value);
+    if (num == null || num <= 0) {
       setError("Please enter a valid weight.");
       return;
     }
     const kg = units === "metric" ? num : lbToKg(num);
     if (kg < WEIGHT_MIN_KG || kg > WEIGHT_MAX_KG) {
-      setError("Please enter a weight between 30–300 kg (66–660 lb).");
+      setError("Please enter a weight between 30–300 kg (67–661 lb).");
       return;
     }
-    startTransition(async () => {
-      try {
-        await logWeight(kg);
+    save(() => logWeight(kg, dayKey), {
+      onSuccess: () => {
         nudgeMeasurementSync();
-        onOpenChange(false);
-      } catch {
-        setError("Couldn't save. Try again.");
-      }
+        onSaved();
+      },
+      onError: () => setError("Couldn't save. Try again."),
     });
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpen}>
-      <DialogContent className="rounded-2xl sm:max-w-sm">
+    <>
         <DialogTitle className="text-base font-semibold">
           Log weight
         </DialogTitle>
         <DialogDescription className="text-xs text-muted-foreground">
-          Quick daily weigh-in.
+          {dayKey
+            ? `For ${formatDayKey(dayKey)}.`
+            : "Quick daily weigh-in."}
         </DialogDescription>
 
         <div className="mt-4 space-y-4">
@@ -341,45 +345,24 @@ function LogWeightDialog({
             </Button>
           </div>
         </div>
-      </DialogContent>
-    </Dialog>
+    </>
   );
 }
 
-function WeightImportDialog({
-  open,
-  onOpenChange,
-  defaultUnit,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  defaultUnit: "kg" | "lb";
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
+function WeightImportForm({ defaultUnit }: { defaultUnit: "kg" | "lb" }) {
   const [filename, setFilename] = useState<string | null>(null);
   const [parsed, setParsed] = useState<{
     rows: { date: string; weightKg: number }[];
     invalidCount: number;
     error: string | null;
   }>({ rows: [], invalidCount: 0, error: null });
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
   const [result, setResult] = useState<{ imported: number; skipped: number } | null>(null);
-
-  function reset() {
-    setFilename(null);
-    setParsed({ rows: [], invalidCount: 0, error: null });
-    setResult(null);
-    if (inputRef.current) inputRef.current.value = "";
-  }
-
-  function onOpen(next: boolean) {
-    if (next) reset();
-    onOpenChange(next);
-  }
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = ""; // so picking the same file again still fires
     setFilename(file.name);
     setResult(null);
 
@@ -398,16 +381,18 @@ function WeightImportDialog({
 
   function onImport() {
     if (parsed.rows.length === 0) return;
-    startTransition(async () => {
-      const res = await importWeightLogs(parsed.rows);
-      if (res.imported > 0) nudgeMeasurementSync();
-      setResult(res);
-    });
+    save(
+      async () => {
+        const res = await importWeightLogs(parsed.rows);
+        if (res.imported > 0) nudgeMeasurementSync();
+        setResult(res);
+      },
+      { error: "Couldn't import. Check your connection and try again." }
+    );
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpen}>
-      <DialogContent className="rounded-2xl sm:max-w-md">
+    <>
         <DialogTitle className="text-base font-semibold">
           Import weight CSV
         </DialogTitle>
@@ -421,22 +406,21 @@ function WeightImportDialog({
             <>
               <label
                 htmlFor="weight-csv"
-                className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-card/40 px-4 py-8 text-center transition-colors hover:border-foreground/30 hover:bg-accent/40"
+                className="relative flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-card/40 px-4 py-8 text-center transition-colors hover:border-foreground/30 hover:bg-accent/40 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"
               >
                 <Upload className="h-5 w-5 text-muted-foreground" />
                 <span className="text-sm font-medium">
                   {filename ? filename : "Choose a .csv file"}
                 </span>
-                <span className="text-[11px] text-muted-foreground/70">
+                <span className="text-[11px] text-muted-foreground">
                   Get the format right with the template above.
                 </span>
                 <input
-                  ref={inputRef}
                   id="weight-csv"
                   type="file"
                   accept=".csv,text/csv"
                   onChange={onFile}
-                  className="hidden"
+                  className="sr-only"
                 />
               </label>
 
@@ -461,7 +445,10 @@ function WeightImportDialog({
           )}
 
           {result && (
-            <div className="rounded-lg bg-accent px-3 py-2 text-xs text-accent-foreground">
+            <div
+              role="status"
+              className="rounded-lg bg-accent px-3 py-2 text-xs text-accent-foreground"
+            >
               Imported {result.imported}{" "}
               {result.imported === 1 ? "entry" : "entries"}
               {result.skipped > 0 && ` · ${result.skipped} skipped`}.
@@ -489,9 +476,17 @@ function WeightImportDialog({
             )}
           </div>
         </div>
-      </DialogContent>
-    </Dialog>
+    </>
   );
+}
+
+function formatDayKey(dayKey: string): string {
+  return new Date(`${dayKey}T00:00:00Z`).toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
 }
 
 function formatTimeAgo(iso: string, tz: string) {

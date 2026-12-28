@@ -2,7 +2,7 @@
 // Used by the home dashboard (own data) and friend view pages (read-only).
 
 import { db } from "@/lib/db";
-import { dayKeyInTz, startOfDayInTz } from "@/lib/clock";
+import { dayKeyInTz, dayRange } from "@/lib/clock";
 import { buildDailySnapshot } from "@/lib/daily-snapshot";
 import { dayTargetsFor } from "@/lib/day-energy";
 import { healthSourceIcon } from "@/lib/health-sync";
@@ -102,9 +102,10 @@ export async function loadDailyStats(
   );
 
   const weekAgo = weekAgoFrom(now);
+  const today = dayRange(tz, todayKey);
   const [meals, latestWeight, baselineWeightRaw, sourceIcon] = await Promise.all([
     db.meal.findMany({
-      where: { userId, loggedAt: { gte: startOfDayInTz(tz, now) } },
+      where: { userId, loggedAt: { gte: today.start, lt: today.end } },
       orderBy: { loggedAt: normalizeMealSort(profile.mealSortDir) },
       include: { foods: { orderBy: { loggedAt: "asc" } } },
     }),

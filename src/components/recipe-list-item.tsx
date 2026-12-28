@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 
@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { deleteRecipe } from "@/app/actions/recipes";
+import { useSave } from "@/lib/use-save";
 import { round1 } from "@/lib/utils";
 
 export type RecipeListItemData = {
@@ -100,7 +101,7 @@ export function RecipeListItem({ recipe }: { recipe: RecipeListItemData }) {
 
       <DropdownMenu>
         <DropdownMenuTrigger
-          aria-label="Recipe options"
+          aria-label={`${recipe.name} options`}
           className="inline-flex w-9 shrink-0 items-center justify-center rounded-r-2xl text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-expanded:bg-muted"
         >
           <MoreHorizontal className="h-4 w-4" />
@@ -166,18 +167,16 @@ function DeleteDialog({
   recipeName: string;
   onClose: () => void;
 }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
   const router = useRouter();
 
   function onConfirm() {
-    startTransition(async () => {
-      try {
-        await deleteRecipe(recipeId);
+    save(() => deleteRecipe(recipeId), {
+      success: `Deleted ${recipeName}`,
+      onSuccess: () => {
         router.refresh();
         onClose();
-      } catch (err) {
-        console.error(err);
-      }
+      },
     });
   }
 
@@ -211,7 +210,7 @@ function DeleteDialog({
   );
 }
 
-function formatServings(n: number): string {
+export function formatServings(n: number): string {
   const rounded = round1(n);
   if (rounded === 1) return "1 serving";
   return `${rounded} servings`;

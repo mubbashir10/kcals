@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { DayDashboard } from "@/components/day-dashboard";
@@ -14,10 +15,19 @@ import {
   dayKeyInTz,
   formatLongDateInTz,
   isDayKey,
-  startOfDayForDayKey,
+  noonOnDayInTz,
 } from "@/lib/clock";
 
 export const dynamic = "force-dynamic";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ date: string }>;
+}): Promise<Metadata> {
+  const { date } = await params;
+  return { title: isDayKey(date) ? formatLongDateInTz(noonOnDayInTz("UTC", date), "UTC") : "Day" };
+}
 
 export default async function DayPage({
   params,
@@ -32,23 +42,26 @@ export default async function DayPage({
   const now = new Date();
   const todayKey = dayKeyInTz(tz, now);
   const isToday = dayKey === todayKey;
+  // Nothing can be logged ahead of time, so there is no such day to show yet.
+  if (dayKey > todayKey) notFound();
 
-  const detail = await loadDayDetail(userId, profile, dayKey);
-
-  const [mealItems, weekSummary, friendSummaries] = await Promise.all([
-    loadDayMealItems({
-      userId,
-      meals: detail.meals,
-      dayKey,
-      todayKey,
-      tz,
-      sortDir: normalizeMealSort(profile.mealSortDir),
-    }),
+  const [{ detail, mealItems }, weekSummary, friendSummaries] = await Promise.all([
+    loadDayDetail(userId, profile, dayKey, now).then(async (detail) => ({
+      detail,
+      mealItems: await loadDayMealItems({
+        userId,
+        meals: detail.meals,
+        dayKey,
+        todayKey,
+        tz,
+        sortDir: normalizeMealSort(profile.mealSortDir),
+      }),
+    })),
     loadWeekSummary(userId, profile, dayKey, now),
     listFriendSummaries(userId, now),
   ]);
 
-  const dateLabel = formatLongDateInTz(startOfDayForDayKey(tz, dayKey), tz);
+  const dateLabel = formatLongDateInTz(noonOnDayInTz(tz, dayKey), tz);
 
   return (
     <div className="relative flex flex-1 flex-col">

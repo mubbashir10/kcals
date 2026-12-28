@@ -1,13 +1,17 @@
 // Everything-for-one-day: consumed macros, the day's BMR/Active/TDEE, the
 // effective calorie + macro targets, steps/activity, and the day's weight.
 // Shared by the /day/[date] page and the /calendar day summary so both read
-// the same numbers. BMR/TDEE prefer the day's stored ActivityLog snapshot and
-// fall back to the current profile (same compromise as daily-history.ts).
+// the same numbers. A past day's BMR/TDEE come from its stored ActivityLog
+// snapshot; today's, and a day with none, from the current profile.
 
 import { db } from "@/lib/db";
 import type { BmrResult } from "@/lib/bmr";
-import { startOfDayForDayKey } from "@/lib/clock";
-import { buildDailySnapshot, dayHasOwnActivity } from "@/lib/daily-snapshot";
+import { dayKeyInTz, dayRange } from "@/lib/clock";
+import {
+  buildDailySnapshot,
+  dayBurnColumns,
+  dayHasOwnActivity,
+} from "@/lib/daily-snapshot";
 import { normalizeMealSort } from "@/lib/widget-order";
 import { computeDayTargets } from "@/lib/day-energy";
 import { healthSourceIcon } from "@/lib/health-sync";
@@ -66,8 +70,7 @@ export async function loadDayDetail(
   now: Date = new Date()
 ): Promise<DayDetail> {
   const tz = profile.timezone || "UTC";
-  const dayStart = startOfDayForDayKey(tz, dayKey);
-  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+  const { start: dayStart, end: dayEnd } = dayRange(tz, dayKey);
 
   const weekAgo = weekAgoFrom(now);
   const [meals, activityLog, weightLogs, latestWeightLog, baselineWeightRaw] =
@@ -100,15 +103,15 @@ export async function loadDayDetail(
   };
 
   // The same snapshot the write path builds. It picks this-day-vs-typical-day
-  // once, so the active breakdown shown here always sums to the TDEE beside it
-  // — a row that exists but is empty (the dashboard creates one per user per
-  // day) would otherwise display "NEAT 0" against a TDEE that includes it.
+  // once — a row that exists but is empty (the dashboard creates one per user
+  // per day) would otherwise display "NEAT 0" against a TDEE that includes it.
   const snapshot = buildDailySnapshot(profile, activityLog);
 
-  // A stored day keeps the burn written with it; the fresh snapshot is only the
-  // fallback for rows written before those columns existed.
-  const bmrKcal = activityLog?.bmrKcal ?? snapshot.columns.bmrKcal;
-  const storedTdee = activityLog?.tdeeKcal ?? snapshot.columns.tdeeKcal;
+  const { bmrKcal, tdeeKcal: storedTdee } = dayBurnColumns(
+    profile,
+    activityLog,
+    dayKey === dayKeyInTz(tz, now)
+  );
   // Subtracting two stored doubles leaves dust (345.99999999999994), and every
   // burn term in this app is a whole number by contract — see ActiveResult.
   const storedActiveKcal = Math.round(storedTdee - bmrKcal);
@@ -137,10 +140,7 @@ export async function loadDayDetail(
     // Stored kcal for the day, with the formula/LBM of the compute that would
     // produce it — the same BmrResult shape the dashboard renders.
     bmr: { ...snapshot.bmr, kcal: targets.bmrKcal },
-    // Left whole rather than having its total swapped for the stored one: the
-    // parts are a fresh recompute, so pasting a stored total over them makes an
-    // ActiveResult whose NEAT and EAT don't add up to its own kcal.
-    active: snapshot.active,
+    active: scaleActive(snapshot.active, storedActiveKcal),
     goalType: targets.goalType,
     goalPace: targets.goalPace,
     kcalOffset: targets.kcalOffset,
@@ -150,5 +150,22 @@ export async function loadDayDetail(
       : null,
     delta7dKg: weightDelta7dKg(latestWeightLog, baselineWeightRaw),
     sourceIcon: await healthSourceIcon(userId, activityLog?.source),
+  };
+}
+
+// The parts are recomputed from today's weight, so on a past day they can sum to
+// something other than the burn stored with it. Scale them to the stored total:
+// the split keeps its proportions and the terms on screen still add up.
+function scaleActive(active: ActiveResult, kcal: number): ActiveResult {
+  if (active.kcal === kcal) return active;
+  // No split to scale (a supplied total, or nothing recorded any more).
+  if (active.direct || active.kcal <= 0) return { ...active, kcal, direct: true };
+  const ratio = kcal / active.kcal;
+  return {
+    kcal,
+    fromSteps: active.fromSteps * ratio,
+    fromLifting: active.fromLifting * ratio,
+    fromCardio: active.fromCardio * ratio,
+    direct: false,
   };
 }

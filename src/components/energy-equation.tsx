@@ -14,12 +14,15 @@ function EqTerm({
   icon: Icon,
   value,
   label,
+  srLabel,
   strong = false,
   danger = false,
 }: {
   icon: LucideIcon;
   value: number;
   label?: string;
+  /** Names the term for screen readers when only its icon is on screen. */
+  srLabel?: string;
   strong?: boolean;
   /** Over-budget — paint the icon + number in the destructive tone. */
   danger?: boolean;
@@ -29,7 +32,7 @@ function EqTerm({
       <Icon
         className={cn(
           "h-3.5 w-3.5 shrink-0",
-          danger ? "text-destructive" : "text-muted-foreground/70"
+          danger ? "text-destructive" : "text-muted-foreground"
         )}
         strokeWidth={2}
       />
@@ -45,7 +48,8 @@ function EqTerm({
       >
         {value.toLocaleString()}
       </span>
-      {label && <span className="text-muted-foreground/70">{label}</span>}
+      {label && <span className="text-muted-foreground">{label}</span>}
+      {srLabel && <span className="sr-only">{srLabel}</span>}
     </span>
   );
 }
@@ -62,7 +66,7 @@ function EqOp({ children }: { children: React.ReactNode }) {
  *
  * The goal term is derived from the target instead of read off the raw pace
  * offset, so the line reconciles with the ring whatever moved the target — the
- * deficit or surplus, a lactation allowance, the BMR floor — and so the printed
+ * deficit or surplus, a lactation allowance or its floor — and so the printed
  * terms always sum to the printed result rather than drifting by a rounding
  * step. Without it the line would total what's left of the *burn* while the
  * ring counts down from the *target*: two different numbers, both called
@@ -86,8 +90,8 @@ export function EqDayBalance({
   goal: number;
   goalType: GoalType;
 }) {
-  // Burned/eaten aren't labelled — the flame/fork icons carry them, which keeps
-  // the line to one row.
+  // Burned/eaten have no visible label — the flame/fork icons carry them, which
+  // keeps the line to one row.
   return (
     <>
       {goalType === "track" ? (
@@ -96,12 +100,12 @@ export function EqDayBalance({
         <>
           <EqTerm icon={HeartPulse} value={bmr} label="BMR" />
           <EqOp>+</EqOp>
-          <EqTerm icon={Flame} value={burned} />
+          <EqTerm icon={Flame} value={burned} srLabel="burned" />
           <EqGoalTerm adjust={goal - (bmr + burned)} />
         </>
       )}
       <EqOp>−</EqOp>
-      <EqTerm icon={Utensils} value={eaten} />
+      <EqTerm icon={Utensils} value={eaten} srLabel="eaten" />
       <EqResult remaining={goal - eaten} />
     </>
   );

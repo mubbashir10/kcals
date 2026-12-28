@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -38,10 +38,13 @@ import {
   FoodSummary,
   KcalColumn,
   MealTitle,
+  Stat,
 } from "@/components/meal-card-parts";
 import { useLongPress } from "@/lib/use-long-press";
-import { cn, round1 } from "@/lib/utils";
+import { cn, parseNumber, round1 } from "@/lib/utils";
+import { useSave } from "@/lib/use-save";
 import {
+  MAX_PORTION_GRAMS,
   parseMacroInput,
   per100gOf,
   scaleFrom100g,
@@ -50,6 +53,8 @@ import {
 import {
   dayKeyInTz,
   formatTimeInTz,
+  isDayKey,
+  isHhmm,
   setTimeOnDateInTz,
   timeInputValueInTz,
 } from "@/lib/clock";
@@ -61,10 +66,6 @@ import {
   listMealsOnDay,
   ensureMealOnDay,
 } from "@/app/actions/meals";
-
-// Derived from the server action's return type — the action file is
-// "use server" and can't export the type itself.
-type MealOption = Awaited<ReturnType<typeof listMealsOnDay>>[number];
 import {
   deleteFood,
   deleteFoods,
@@ -75,6 +76,10 @@ import {
   explodeRecipeFood,
 } from "@/app/actions/foods";
 import { createRecipeFromFoods } from "@/app/actions/recipes";
+
+// Derived from the server action's return type — the action file is
+// "use server" and can't export the type itself.
+type MealOption = Awaited<ReturnType<typeof listMealsOnDay>>[number];
 
 export type MealCardFood = {
   id: number;
@@ -120,7 +125,7 @@ export function MealCard({
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   const selectedFoodIds = [...selectedIds];
   const allSelected =
@@ -157,22 +162,25 @@ export function MealCard({
 
   // The server action redirects, so this navigates away on success.
   function makeRecipe(foodIds: number[]) {
-    if (foodIds.length === 0) return;
-    startTransition(async () => {
-      await createRecipeFromFoods(foodIds, meal.name);
+    if (foodIds.length === 0 || pending) return;
+    save(() => createRecipeFromFoods(foodIds, meal.name), {
+      error: "Couldn't save the recipe. Check your connection and try again.",
     });
   }
 
   function bulkDelete() {
-    startTransition(async () => {
-      await deleteFoods(selectedFoodIds);
-      stopSelecting();
-      setBulkDeleteOpen(false);
+    save(() => deleteFoods(selectedFoodIds), {
+      success: `Deleted ${foodCountLabel(selectedFoodIds.length)}`,
+      onSuccess: () => {
+        stopSelecting();
+        setBulkDeleteOpen(false);
+      },
     });
   }
 
   const totals = sumNutrients(meal.foods);
   const time = formatTimeInTz(meal.loggedAt, timezone);
+  const mealName = meal.name ?? "Meal";
   // Carry the meal's own day so "Add food" lands on the right date (and the
   // add flow redirects back here), not whatever "today" is.
   const addHref = `/add?meal=${meal.id}&day=${dayKeyInTz(
@@ -181,24 +189,36 @@ export function MealCard({
   )}`;
 
   return (
-    <Card className="gap-0 overflow-hidden rounded-3xl border-border/60 p-0 shadow-none">
+    <Card
+      aria-busy={pending || undefined}
+      className={cn(
+        "gap-0 overflow-hidden rounded-3xl border-border/60 p-0 shadow-none transition-opacity",
+        pending && "opacity-60"
+      )}
+    >
       <header className="px-5 pb-1.5 pt-4">
         <div className="flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => setRenameOpen(true)}
-            className="group flex min-w-0 flex-1 items-baseline gap-2 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
-          >
-            <MealTitle
-              name={meal.name ?? "Meal"}
-              time={time}
-              className="transition-colors group-hover:text-foreground/70"
-            />
-          </button>
+          {/* The heading wraps the button, not the other way round: a button's
+              contents are flattened to its name, which would drop the meal out
+              of heading navigation. */}
+          <h3 className="flex min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setRenameOpen(true)}
+              className="group flex min-w-0 flex-1 items-baseline gap-2 rounded text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            >
+              <MealTitle
+                as="span"
+                name={mealName}
+                time={time}
+                className="transition-colors group-hover:text-foreground/70"
+              />
+            </button>
+          </h3>
 
           <DropdownMenu>
             <DropdownMenuTrigger
-              aria-label="Meal options"
+              aria-label={`${mealName} options`}
               className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-expanded:bg-muted"
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
@@ -229,6 +249,7 @@ export function MealCard({
                 {meal.foods.length > 0 && (
                   <>
                     <DropdownMenuItem
+                      disabled={pending}
                       className="cursor-pointer rounded-lg text-sm"
                       onClick={() => makeRecipe(meal.foods.map((f) => f.id))}
                     >
@@ -307,6 +328,11 @@ export function MealCard({
         <div className="flex items-center gap-2 border-t border-border/60 px-3 py-2">
           <button
             type="button"
+            role="checkbox"
+            aria-checked={
+              allSelected ? true : selectedIds.size > 0 ? "mixed" : false
+            }
+            aria-label="Select all foods"
             onClick={toggleAll}
             className="flex items-center gap-2 rounded-full px-1.5 py-1 text-[11px] font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40"
           >
@@ -325,7 +351,7 @@ export function MealCard({
           <DropdownMenu>
             <DropdownMenuTrigger
               disabled={selectedIds.size === 0 || pending}
-              className="inline-flex h-9 items-center justify-center gap-1 rounded-full bg-grad-primary px-4 text-xs font-medium text-primary-foreground outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40"
+              className="inline-flex h-9 items-center justify-center gap-1 rounded-full bg-grad-primary px-4 text-xs font-medium text-white outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-40"
             >
               Actions
               <ChevronDown className="h-3.5 w-3.5" />
@@ -425,7 +451,7 @@ function Checkbox({ checked }: { checked: boolean }) {
       className={cn(
         "flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors",
         checked
-          ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
+          ? "border-transparent bg-grad-primary text-white shadow-glow"
           : "border-border/70"
       )}
     >
@@ -438,7 +464,6 @@ function foodCountLabel(n: number): string {
   return `${n} ${n === 1 ? "food" : "foods"}`;
 }
 
-// The kcal figure in a food row and in the meal header's total above them.
 function FoodRow({
   food: f,
   selecting,
@@ -458,19 +483,24 @@ function FoodRow({
   onMove: () => void;
   onCopy: () => void;
 }) {
-  const [deletePending, startDelete] = useTransition();
-  const [explodePending, startExplode] = useTransition();
+  const [pending, save] = useSave();
+  const rowRef = useRef<HTMLLIElement>(null);
 
   function handleDelete() {
-    startDelete(async () => {
-      await deleteFood(f.id);
+    if (pending) return;
+    // Found now, while the row is still there: once it's gone, focus would
+    // fall back to the top of the page.
+    const row = rowRef.current;
+    const neighbour = row?.nextElementSibling ?? row?.previousElementSibling;
+    save(() => deleteFood(f.id), {
+      success: `Deleted ${f.name}`,
+      onSuccess: () => neighbour?.querySelector("button")?.focus(),
     });
   }
 
   function handleExplode() {
-    startExplode(async () => {
-      await explodeRecipeFood(f.id);
-    });
+    if (pending) return;
+    save(() => explodeRecipeFood(f.id));
   }
 
   // In selecting mode the row is a checkbox toggle; otherwise it opens edit.
@@ -482,53 +512,42 @@ function FoodRow({
   const longPress = useLongPress(onSelect, { enabled: !selecting });
 
   return (
-    <li>
-      <div
-        role="button"
-        tabIndex={0}
-        aria-pressed={selecting ? selected : undefined}
+    <li
+      ref={rowRef}
+      className={cn(
+        "group flex items-center gap-3 pr-5 transition-colors hover:bg-accent/40",
+        selecting && selected && "bg-accent/40",
+        pending && "opacity-50"
+      )}
+    >
+      {/* The row's own button and its menu are siblings: nested, a screen
+          reader wouldn't expose the menu at all. */}
+      <button
+        type="button"
+        role={selecting ? "checkbox" : undefined}
+        aria-checked={selecting ? selected : undefined}
         {...longPress}
         onClick={onActivate}
-        onKeyDown={(e) => {
-          // Only act on the row's own key events — not ones bubbling up from
-          // the menu (React propagates portal events to the React parent).
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            onActivate();
-          }
-        }}
-        className={cn(
-          // select-none / touch-callout: on the web a press-and-hold would
-          // otherwise raise the browser's text-selection UI over the row.
-          // (The native shell already disables both — see globals.css.)
-          "group flex cursor-pointer items-center justify-between gap-3 px-5 py-3 transition-colors select-none [-webkit-touch-callout:none] hover:bg-accent/40",
-          selecting && selected && "bg-accent/40",
-          (deletePending || explodePending) && "opacity-50"
-        )}
+        // select-none / touch-callout: on the web a press-and-hold would
+        // otherwise raise the browser's text-selection UI over the row.
+        // (The native shell already disables both — see globals.css.)
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-3 pl-5 text-left outline-none select-none [-webkit-touch-callout:none] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
       >
         {selecting && <Checkbox checked={selected} />}
         <FoodSummary food={f} />
 
         <KcalColumn kcal={f.kcal} />
+      </button>
 
         {!selecting && (
           <DropdownMenu>
             <DropdownMenuTrigger
-              aria-label="Food options"
-              onClick={(e) => e.stopPropagation()}
+              aria-label={`${f.name} options`}
               className="inline-flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-expanded:bg-muted"
             >
               <MoreHorizontal className="h-3.5 w-3.5" />
             </DropdownMenuTrigger>
-            {/* Stop item clicks from bubbling (via React's portal event
-                propagation) to the row's onClick, which would otherwise also
-                fire the row's edit/select action. */}
-            <DropdownMenuContent
-              align="end"
-              className="rounded-xl p-1.5"
-              onClick={(e) => e.stopPropagation()}
-            >
+            <DropdownMenuContent align="end" className="rounded-xl p-1.5">
               <DropdownMenuGroup>
                 <DropdownMenuItem
                   className="cursor-pointer rounded-lg text-sm"
@@ -569,7 +588,7 @@ function FoodRow({
                 )}
                 <DropdownMenuItem
                   variant="destructive"
-                  disabled={deletePending}
+                  disabled={pending}
                   className="cursor-pointer rounded-lg text-sm"
                   onClick={handleDelete}
                 >
@@ -580,7 +599,6 @@ function FoodRow({
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-      </div>
     </li>
   );
 }
@@ -596,36 +614,46 @@ function EditMealDialog({
   meal: MealCardData;
   timezone: string;
 }) {
-  const [name, setName] = useState(meal.name ?? "");
-  const [time, setTime] = useState(() =>
-    timeInputValueInTz(meal.loggedAt, timezone)
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="rounded-2xl sm:max-w-sm">
+        {/* Mounted only while the dialog is open, so it always starts from the
+            meal as it is now rather than from an abandoned edit. */}
+        <EditMealForm
+          meal={meal}
+          timezone={timezone}
+          onDone={() => onOpenChange(false)}
+        />
+      </DialogContent>
+    </Dialog>
   );
-  const [pending, startTransition] = useTransition();
+}
 
-  // reset to current meal values whenever the dialog opens
-  function onOpen(next: boolean) {
-    if (next) {
-      setName(meal.name ?? "");
-      setTime(timeInputValueInTz(meal.loggedAt, timezone));
-    }
-    onOpenChange(next);
-  }
+function EditMealForm({
+  meal,
+  timezone,
+  onDone,
+}: {
+  meal: MealCardData;
+  timezone: string;
+  onDone: () => void;
+}) {
+  const [name, setName] = useState(meal.name ?? "");
+  const [original] = useState(() => timeInputValueInTz(meal.loggedAt, timezone));
+  const [time, setTime] = useState(original);
+  const [pending, save] = useSave();
 
   function onSave() {
-    startTransition(async () => {
-      const original = timeInputValueInTz(meal.loggedAt, timezone);
-      const loggedAt =
-        time && time !== original
-          ? setTimeOnDateInTz(meal.loggedAt, timezone, time)
-          : undefined;
-      await updateMeal(meal.id, { name, loggedAt });
-      onOpenChange(false);
-    });
+    if (pending) return;
+    const loggedAt =
+      isHhmm(time) && time !== original
+        ? setTimeOnDateInTz(meal.loggedAt, timezone, time)
+        : undefined;
+    save(() => updateMeal(meal.id, { name, loggedAt }), { onSuccess: onDone });
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpen}>
-      <DialogContent className="rounded-2xl sm:max-w-sm">
+    <>
         <DialogTitle className="text-base font-semibold">Edit meal</DialogTitle>
         <DialogDescription className="text-xs text-muted-foreground">
           Leave the name empty to use the default label.
@@ -687,8 +715,7 @@ function EditMealDialog({
             </Button>
           </div>
         </div>
-      </DialogContent>
-    </Dialog>
+    </>
   );
 }
 
@@ -733,11 +760,11 @@ function TransferMealForm({
 }) {
   const [date, setDate] = useState(() => dayKeyInTz(timezone, new Date(meal.loggedAt)));
   const [time, setTime] = useState(() => timeInputValueInTz(meal.loggedAt, timezone));
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   // Can't log into the future — clamp the date picker to today.
   const todayKey = dayKeyInTz(timezone, new Date());
-  const dateValid = !!date && date <= todayKey;
+  const valid = isDayKey(date) && date <= todayKey && isHhmm(time);
   const isCopy = mode === "copy";
   const label = meal.name ?? "Meal";
   const submitLabel = pending
@@ -749,12 +776,14 @@ function TransferMealForm({
       : "Move";
 
   function onSubmit() {
-    if (!dateValid) return;
-    startTransition(async () => {
-      if (isCopy) await copyMeal(meal.id, date, time);
-      else await moveMeal(meal.id, date, time);
-      onClose();
-    });
+    if (!valid || pending) return;
+    save(
+      () =>
+        isCopy
+          ? copyMeal(meal.id, date, time)
+          : moveMeal(meal.id, date, time),
+      { success: `${isCopy ? "Copied" : "Moved"} ${label}`, onSuccess: onClose }
+    );
   }
 
   return (
@@ -811,7 +840,7 @@ function TransferMealForm({
           </DialogClose>
           <Button
             onClick={onSubmit}
-            disabled={pending || !dateValid}
+            disabled={pending || !valid}
             className="flex-1 rounded-full"
           >
             {submitLabel}
@@ -882,8 +911,11 @@ function FoodTransferForm({
   // Keyed by MealOption.key, not by id — a default-meal placeholder has no id
   // until it's picked.
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const [pending, save] = useSave();
 
+  const dateValid = isDayKey(date);
   const todayKey = dayKeyInTz(timezone, new Date());
   const isCopy = mode === "copy";
   const submitLabel = pending
@@ -899,17 +931,30 @@ function FoodTransferForm({
   // quickly. The "loading" reset lives in changeDate (the event handler) so we
   // don't call setState synchronously inside the effect.
   useEffect(() => {
+    if (!dateValid) return;
     let cancelled = false;
-    listMealsOnDay(date).then((list) => {
-      if (!cancelled) setMeals(list);
-    });
+    listMealsOnDay(date).then(
+      (list) => {
+        if (!cancelled) setMeals(list);
+      },
+      (err) => {
+        console.error(err);
+        if (!cancelled) setLoadFailed(true);
+      }
+    );
     return () => {
       cancelled = true;
     };
-  }, [date]);
+  }, [date, dateValid, attempt]);
+
+  function retry() {
+    setLoadFailed(false);
+    setAttempt((n) => n + 1);
+  }
 
   function changeDate(next: string) {
     setMeals(null);
+    setLoadFailed(false);
     setSelectedKey(null);
     setDate(next);
   }
@@ -921,18 +966,25 @@ function FoodTransferForm({
 
   function onSubmit() {
     const target = meals?.find((m) => m.key === selectedKey);
-    if (!target) return;
-    startTransition(async () => {
-      // A placeholder has no row yet — create it the moment it's used as a
-      // destination.
-      const mealId =
-        target.id ??
-        (await ensureMealOnDay(date, target.name ?? "", target.timeHhmm ?? "00:00"));
-      if (isCopy) await copyFoods(foodIds, mealId);
-      else await moveFoods(foodIds, mealId);
-      onSuccess();
-      onClose();
-    });
+    if (!target || pending) return;
+    save(
+      async () => {
+        // A placeholder has no row yet — create it the moment it's used as a
+        // destination.
+        const mealId =
+          target.id ??
+          (await ensureMealOnDay(date, target.name ?? "", target.timeHhmm ?? "00:00"));
+        if (isCopy) await copyFoods(foodIds, mealId);
+        else await moveFoods(foodIds, mealId);
+      },
+      {
+        success: `${isCopy ? "Copied" : "Moved"} ${label} to ${target.name ?? "Meal"}`,
+        onSuccess: () => {
+          onSuccess();
+          onClose();
+        },
+      }
+    );
   }
 
   return (
@@ -963,11 +1015,29 @@ function FoodTransferForm({
         </div>
 
         <div className="space-y-2">
-          <Label className="text-xs font-medium text-muted-foreground">
+          <div
+            id="food-transfer-meal"
+            className="text-xs font-medium text-muted-foreground"
+          >
             Meal
-          </Label>
-          {meals === null ? (
+          </div>
+          {!dateValid ? (
             <p className="py-3 text-center text-xs text-muted-foreground">
+              Pick a day.
+            </p>
+          ) : loadFailed ? (
+            <div role="alert" className="py-3 text-center text-xs text-destructive">
+              Couldn&apos;t load this day&apos;s meals.{" "}
+              <button
+                type="button"
+                onClick={retry}
+                className="font-medium underline underline-offset-2"
+              >
+                Try again
+              </button>
+            </div>
+          ) : meals === null ? (
+            <p role="status" className="py-3 text-center text-xs text-muted-foreground">
               Loading…
             </p>
           ) : meals.length === 0 ? (
@@ -975,7 +1045,11 @@ function FoodTransferForm({
               No meals on this day. Pick another day.
             </p>
           ) : (
-            <div className="max-h-56 space-y-1.5 overflow-y-auto">
+            <div
+              role="group"
+              aria-labelledby="food-transfer-meal"
+              className="max-h-56 space-y-1.5 overflow-y-auto"
+            >
               {meals.map((m) => {
                 const disabled = isDisabled(m);
                 const selected = m.key === selectedKey;
@@ -984,6 +1058,7 @@ function FoodTransferForm({
                     key={m.key}
                     type="button"
                     disabled={disabled}
+                    aria-pressed={selected}
                     onClick={() => setSelectedKey(m.key)}
                     className={cn(
                       "flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition-colors",
@@ -1044,12 +1119,12 @@ function DeleteDialog({
   onOpenChange: (open: boolean) => void;
   meal: MealCardData;
 }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   function onDelete() {
-    startTransition(async () => {
-      await deleteMeal(meal.id);
-      onOpenChange(false);
+    save(() => deleteMeal(meal.id), {
+      success: `Deleted ${meal.name ?? "meal"}`,
+      onSuccess: () => onOpenChange(false),
     });
   }
 
@@ -1168,16 +1243,16 @@ function FoodEditForm({
   const [fatInput, setFatInput] = useState<string>(() =>
     macroInitial(food.fatG)
   );
-  const [savePending, startSave] = useTransition();
-  const [deletePending, startDelete] = useTransition();
+  const [savePending, save] = useSave();
+  const [deletePending, remove] = useSave();
 
   // Branch 1: quick-add row — edit kcal + macros directly, no portion math.
   // Branch 2: scanned food — edit grams, derive kcal/macros from per-100g.
-  const g = parseFloat(grams);
-  const validGrams = Number.isFinite(g) && g > 0 && g < 5000;
+  const g = parseNumber(grams) ?? 0;
+  const validGrams = round1(g) > 0 && g <= MAX_PORTION_GRAMS;
 
-  const kVal = parseFloat(kcalInput);
-  const validKcal = Number.isFinite(kVal) && kVal > 0 && kVal < 10000;
+  const kVal = parseNumber(kcalInput) ?? -1;
+  const validKcal = kVal >= 0 && kVal < 10000;
 
   const valid = isQuickAdd ? validKcal : validGrams;
 
@@ -1186,26 +1261,25 @@ function FoodEditForm({
   const computed = per100g ? scaleFrom100g(per100g, validGrams ? g : 0) : null;
 
   function onSave() {
-    if (!valid) return;
-    startSave(async () => {
-      if (isQuickAdd) {
-        await updateFoodQuickAdd(food.id, {
-          kcal: round1(kVal),
-          proteinG: parseMacroInput(proteinInput),
-          carbsG: parseMacroInput(carbsInput),
-          fatG: parseMacroInput(fatInput),
-        });
-      } else {
-        await updateFoodGrams(food.id, round1(g));
-      }
-      onClose();
-    });
+    if (!valid || savePending || deletePending) return;
+    save(
+      () =>
+        isQuickAdd
+          ? updateFoodQuickAdd(food.id, {
+              kcal: round1(kVal),
+              proteinG: parseMacroInput(proteinInput),
+              carbsG: parseMacroInput(carbsInput),
+              fatG: parseMacroInput(fatInput),
+            })
+          : updateFoodGrams(food.id, round1(g)),
+      { onSuccess: onClose }
+    );
   }
 
   function onDelete() {
-    startDelete(async () => {
-      await deleteFood(food.id);
-      onClose();
+    remove(() => deleteFood(food.id), {
+      success: `Deleted ${food.name}`,
+      onSuccess: onClose,
     });
   }
 
@@ -1239,7 +1313,7 @@ function FoodEditForm({
                   onChange={(e) => setKcalInput(e.target.value)}
                   className="pr-14 text-lg"
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && valid) {
+                    if (e.key === "Enter") {
                       e.preventDefault();
                       onSave();
                     }
@@ -1252,28 +1326,31 @@ function FoodEditForm({
             </div>
 
             <div className="space-y-2">
-              <Label className="text-xs font-medium text-muted-foreground">
+              <div className="text-xs font-medium text-muted-foreground">
                 Macros
-                <span className="ml-1 text-muted-foreground/60">
+                <span className="ml-1 text-muted-foreground">
                   (optional)
                 </span>
-              </Label>
+              </div>
               <div className="grid grid-cols-3 gap-2">
                 <MacroEditInput
                   id="edit-protein"
                   label="P"
+                  name="Protein"
                   value={proteinInput}
                   onChange={setProteinInput}
                 />
                 <MacroEditInput
                   id="edit-carbs"
                   label="C"
+                  name="Carbs"
                   value={carbsInput}
                   onChange={setCarbsInput}
                 />
                 <MacroEditInput
                   id="edit-fat"
                   label="F"
+                  name="Fat"
                   value={fatInput}
                   onChange={setFatInput}
                 />
@@ -1296,31 +1373,44 @@ function FoodEditForm({
                   autoFocus
                   value={grams}
                   onChange={(e) => setGrams(e.target.value)}
+                  aria-invalid={(grams.trim() !== "" && !validGrams) || undefined}
+                  aria-describedby="edit-grams-hint"
                   className="pr-12 text-lg"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      onSave();
+                    }
+                  }}
                 />
                 <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-sm text-muted-foreground">
                   g
                 </span>
               </div>
+              {grams.trim() !== "" && !validGrams && (
+                <p id="edit-grams-hint" className="text-xs text-destructive">
+                  Enter up to {MAX_PORTION_GRAMS.toLocaleString()} g.
+                </p>
+              )}
             </div>
 
             <div className="grid grid-cols-4 gap-2 rounded-xl bg-muted/40 p-3">
-              <FoodStat
+              <Stat
                 label="kcal"
                 value={computed ? Math.round(computed.kcal) : 0}
                 emphasis
               />
-              <FoodStat
+              <Stat
                 label="P"
                 value={computed ? round1(computed.proteinG) : 0}
                 unit="g"
               />
-              <FoodStat
+              <Stat
                 label="C"
                 value={computed ? round1(computed.carbsG) : 0}
                 unit="g"
               />
-              <FoodStat
+              <Stat
                 label="F"
                 value={computed ? round1(computed.fatG) : 0}
                 unit="g"
@@ -1358,40 +1448,6 @@ function FoodEditForm({
   );
 }
 
-function FoodStat({
-  label,
-  value,
-  unit,
-  emphasis,
-}: {
-  label: string;
-  value: number;
-  unit?: string;
-  emphasis?: boolean;
-}) {
-  return (
-    <div className="text-center">
-      <div
-        className={
-          emphasis
-            ? "text-xl font-semibold tabular-nums tracking-tight"
-            : "text-base font-medium tabular-nums tracking-tight"
-        }
-      >
-        {value}
-        {unit && (
-          <span className="ml-0.5 text-xs font-normal text-muted-foreground">
-            {unit}
-          </span>
-        )}
-      </div>
-      <div className="text-xs font-medium text-muted-foreground">
-        {label}
-      </div>
-    </div>
-  );
-}
-
 // Show the existing macro value when editing a quick-add row, but leave the
 // field blank if it's zero so the placeholder ("0") guides the user.
 function macroInitial(g: number): string {
@@ -1401,11 +1457,14 @@ function macroInitial(g: number): string {
 function MacroEditInput({
   id,
   label,
+  name,
   value,
   onChange,
 }: {
   id: string;
   label: string;
+  /** What the one-letter label stands for, for screen readers. */
+  name: string;
   value: string;
   onChange: (v: string) => void;
 }) {
@@ -1413,13 +1472,16 @@ function MacroEditInput({
     <div className="relative">
       <Input
         id={id}
+        aria-label={`${name}, grams`}
         inputMode="decimal"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder="0"
         className="pl-7 pr-8 tabular-nums"
       />
-      <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs font-medium text-muted-foreground">
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs font-medium text-muted-foreground">
         {label}
       </span>
       <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">

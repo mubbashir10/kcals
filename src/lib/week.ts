@@ -13,25 +13,31 @@
 // food logged is assumed eaten at maintenance (net 0), so it's excluded from
 // the deficit/surplus. The week's net reflects ONLY days the user logged; we
 // surface `loggedDays` of 7 so that's transparent.
+//
+// Today is left out the same way until it ends: half a day's food against a
+// whole day's burn reads as a deficit nobody has earned yet.
 
 import { db } from "@/lib/db";
-import { dayKeyInTz, parseDayKey, startOfDayForDayKey } from "@/lib/clock";
+import {
+  dayKeyInTz,
+  isDayKey,
+  parseDayKey,
+  shiftDayKey,
+  startOfDayForDayKey,
+} from "@/lib/clock";
 import {
   FOOD_MEAL_DAY_SELECT,
   foodDayKey,
   foodsOfMealsInRange,
 } from "@/lib/food-day";
-import { shiftDayKey } from "@/lib/calendar-build";
 import {
   ACTIVITY_BURN_SELECT,
-  buildDailySnapshot,
-  type DailySnapshotColumns,
+  ACTIVITY_INPUT_SELECT,
+  dayBurnColumns,
 } from "@/lib/daily-snapshot";
 import { dayTargetsFor, resolveGoal } from "@/lib/day-energy";
 import { KCAL_PER_KG, type GoalPace, type GoalType } from "@/lib/goal";
 import { sumBy } from "@/lib/utils";
-
-const DAY_MS = 86_400_000;
 
 // Weekday index, 0=Sunday … 6=Saturday (JS getUTCDay convention).
 export type WeekStartDay = 0 | 1 | 2 | 3 | 4 | 5 | 6;
@@ -112,8 +118,10 @@ export type WeekSummary = {
   startKey: string;
   endKey: string;
   days: WeekDay[];
+  // Finished days with food — what every total below covers.
   loggedDays: number;
-  // Totals over logged days only (the maintenance rule excludes the rest).
+  // Today has food, though it isn't in the totals yet.
+  todayLogged: boolean;
   consumedKcal: number;
   bmrKcal: number;
   burnedKcal: number;
@@ -128,7 +136,9 @@ export type WeekSummary = {
   goalType: GoalType;
   goalPace: GoalPace | null;
   dailyKcalOffset: number; // signed per-day target (loss < 0, gain > 0)
-  targetNetKcal: number; // dailyKcalOffset × loggedDays
+  // What the goal asked of the counted days: goal − burned. Usually the offset
+  // × days, but a target held up by the lactation floor asks for less.
+  targetNetKcal: number;
   // Navigation.
   isCurrentWeek: boolean;
   canGoNext: boolean;
@@ -150,17 +160,15 @@ export async function loadWeekSummary(
 
   // Snap any requested dayKey to its week start; default to the current week.
   // Never resolve to a future week.
-  const requested = /^\d{4}-\d{2}-\d{2}$/.test(weekParam ?? "")
-    ? weekStartKeyFor(weekParam as string, weekStartDay)
+  const requested = weekParam && isDayKey(weekParam)
+    ? weekStartKeyFor(weekParam, weekStartDay)
     : currentStart;
   const startKey = requested > currentStart ? currentStart : requested;
   const endKey = shiftDayKey(startKey, 6);
   const dayKeys = weekDayKeys(startKey);
 
-  // Fetch the window. Pad the UTC bounds by a day on each side (a tz-day can
-  // straddle UTC midnight); we filter precisely by tz dayKey below.
-  const rangeStart = new Date(startOfDayForDayKey(tz, startKey).getTime() - DAY_MS);
-  const rangeEnd = new Date(startOfDayForDayKey(tz, endKey).getTime() + 2 * DAY_MS);
+  const rangeStart = startOfDayForDayKey(tz, startKey);
+  const rangeEnd = startOfDayForDayKey(tz, shiftDayKey(endKey, 1));
 
   const [foods, activityLogs] = await Promise.all([
     db.food.findMany({
@@ -169,27 +177,17 @@ export async function loadWeekSummary(
     }),
     db.activityLog.findMany({
       where: { userId, dayKey: { gte: startKey, lte: endKey } },
-      select: { dayKey: true, ...ACTIVITY_BURN_SELECT },
+      select: { dayKey: true, ...ACTIVITY_BURN_SELECT, ...ACTIVITY_INPUT_SELECT },
     }),
   ]);
 
   const consumedByDay = new Map<string, number>();
   for (const f of foods) {
     const key = foodDayKey(tz, f);
-    if (key < startKey || key > endKey) continue;
     consumedByDay.set(key, (consumedByDay.get(key) ?? 0) + f.kcal);
   }
 
-  // Each day's stored burn — the pair the dashboard's ring counts down from. A
-  // day without a snapshot row runs on the typical day buildDailySnapshot
-  // computes from the current profile.
-  const snapshotByDay = new Map<string, DailySnapshotColumns>();
-  for (const a of activityLogs) {
-    if (a.bmrKcal != null && a.tdeeKcal != null) {
-      snapshotByDay.set(a.dayKey, { bmrKcal: a.bmrKcal, tdeeKcal: a.tdeeKcal });
-    }
-  }
-  const typicalDay = buildDailySnapshot(profile, null).columns;
+  const activityByDay = new Map(activityLogs.map((a) => [a.dayKey, a]));
 
   // The derivation the day page runs — milk folded into the burn, the goal
   // applied on top — so a row here prints exactly what that day printed.
@@ -201,13 +199,14 @@ export async function loadWeekSummary(
     // Whole kcal per day, summed as such below: round the parts, not the sums,
     // and the rows add up to the totals to the kcal.
     const consumedKcal = Math.round(consumedByDay.get(dayKey) ?? 0);
-    const snapshot = snapshotByDay.get(dayKey) ?? typicalDay;
+    const isToday = dayKey === todayKey;
+    const snapshot = dayBurnColumns(profile, activityByDay.get(dayKey) ?? null, isToday);
     const targets = targetsForDay(snapshot.bmrKcal, snapshot.tdeeKcal);
     const bmrKcal = Math.round(targets.bmrKcal);
     const { tdeeKcal, calorieGoal: goalKcal } = targets;
     return {
       dayKey,
-      isToday: dayKey === todayKey,
+      isToday,
       isFuture: dayKey > todayKey,
       hasFood,
       consumedKcal,
@@ -219,7 +218,7 @@ export async function loadWeekSummary(
     };
   });
 
-  const logged = days.filter((d) => d.hasFood);
+  const logged = days.filter((d) => d.hasFood && !d.isToday);
   const consumedKcal = sumBy(logged, "consumedKcal");
   const bmrKcal = sumBy(logged, "bmrKcal");
   const burnedKcal = sumBy(logged, "tdeeKcal");
@@ -232,6 +231,7 @@ export async function loadWeekSummary(
     endKey,
     days,
     loggedDays: logged.length,
+    todayLogged: days.some((d) => d.isToday && d.hasFood),
     consumedKcal,
     bmrKcal,
     burnedKcal,
@@ -246,7 +246,7 @@ export async function loadWeekSummary(
     goalType,
     goalPace,
     dailyKcalOffset,
-    targetNetKcal: dailyKcalOffset * logged.length,
+    targetNetKcal: goalKcal - burnedKcal,
     isCurrentWeek: startKey === currentStart,
     canGoNext: shiftDayKey(startKey, 7) <= currentStart,
     prevStartKey: shiftDayKey(startKey, -7),

@@ -6,10 +6,20 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 import { persistableFdcId, round1 } from "@/lib/utils";
-import { per100gOf, roundNutrients } from "@/lib/nutrition";
+import { cleanLine } from "@/lib/food-format";
+import { lockForUser } from "@/lib/meal-target";
+import {
+  MAX_KCAL_PER_100G,
+  MAX_MACRO_PER_100G,
+  per100gOf,
+  roundNutrients,
+  type Nutrients,
+} from "@/lib/nutrition";
 import {
   MAX_RECIPE_GRAMS,
+  MAX_RECIPE_INGREDIENTS,
   MAX_RECIPE_NAME,
+  recipeFigure,
   UNTITLED_RECIPE,
   validateRecipeIngredient,
   validateRecipeMeta,
@@ -17,11 +27,34 @@ import {
   type RecipeMetaInput,
 } from "@/lib/recipe-validate";
 
-/** Create an empty recipe shell. Ingredients are added separately. */
-export async function createRecipe(input: RecipeMetaInput): Promise<number> {
+// The same new recipe twice within this long is a double tap.
+const REPEAT_WINDOW_MS = 10_000;
+
+function validateIngredients(inputs: RecipeIngredientInput[]) {
+  if (inputs.length > MAX_RECIPE_INGREDIENTS) {
+    throw new Error("Too many ingredients");
+  }
+  return inputs.map(validateRecipeIngredient);
+}
+
+/** Create a recipe with its ingredients, all or nothing. */
+export async function createRecipe(
+  input: RecipeMetaInput,
+  ingredients: RecipeIngredientInput[] = []
+): Promise<number> {
   const userId = await requireUserId();
   const meta = validateRecipeMeta(input);
-  const recipe = await db.recipe.create({ data: { userId, ...meta } });
+  const rows = validateIngredients(ingredients);
+  const recipe = await db.recipe.create({
+    data: {
+      userId,
+      ...meta,
+      ingredients: {
+        create: rows.map((row, position) => ({ ...row, position })),
+      },
+    },
+    select: { id: true },
+  });
   revalidatePath("/recipes");
   return recipe.id;
 }
@@ -35,8 +68,24 @@ export async function createRecipe(input: RecipeMetaInput): Promise<number> {
  */
 export async function createBlankRecipe(): Promise<never> {
   const userId = await requireUserId();
-  const recipe = await db.recipe.create({
-    data: { userId, name: UNTITLED_RECIPE, totalWeightG: null },
+  const recipe = await db.$transaction(async (tx) => {
+    await lockForUser(tx, userId, "recipes");
+    const repeat = await tx.recipe.findFirst({
+      where: {
+        userId,
+        name: UNTITLED_RECIPE,
+        ingredients: { none: {} },
+        createdAt: { gte: new Date(Date.now() - REPEAT_WINDOW_MS) },
+      },
+      select: { id: true },
+    });
+    return (
+      repeat ??
+      tx.recipe.create({
+        data: { userId, name: UNTITLED_RECIPE, totalWeightG: null },
+        select: { id: true },
+      })
+    );
   });
   revalidatePath("/recipes");
   redirect(`/recipes/${recipe.id}`);
@@ -48,13 +97,14 @@ export async function createBlankRecipe(): Promise<never> {
  */
 export async function renameRecipe(id: number, name: string) {
   const userId = await requireUserId();
-  const trimmed = name.trim();
-  if (trimmed.length === 0) throw new Error("Recipe name is required");
-  if (trimmed.length > MAX_RECIPE_NAME) throw new Error("Recipe name is too long");
-  await db.recipe.updateMany({
+  const cleaned = cleanLine(name, MAX_RECIPE_NAME + 1);
+  if (cleaned.length === 0) throw new Error("Recipe name is required");
+  if (cleaned.length > MAX_RECIPE_NAME) throw new Error("Recipe name is too long");
+  const { count } = await db.recipe.updateMany({
     where: { id, userId },
-    data: { name: trimmed },
+    data: { name: cleaned },
   });
+  if (count === 0) throw new Error("Recipe not found");
   revalidatePath("/recipes");
   revalidatePath(`/recipes/${id}`);
 }
@@ -62,7 +112,11 @@ export async function renameRecipe(id: number, name: string) {
 export async function updateRecipe(id: number, input: RecipeMetaInput) {
   const userId = await requireUserId();
   const meta = validateRecipeMeta(input);
-  await db.recipe.updateMany({ where: { id, userId }, data: meta });
+  const { count } = await db.recipe.updateMany({
+    where: { id, userId },
+    data: meta,
+  });
+  if (count === 0) throw new Error("Recipe not found");
   revalidatePath("/recipes");
   revalidatePath(`/recipes/${id}`);
 }
@@ -71,6 +125,16 @@ export async function deleteRecipe(id: number) {
   const userId = await requireUserId();
   await db.recipe.deleteMany({ where: { id, userId } });
   revalidatePath("/recipes");
+}
+
+/** The grams an entry logged with no weight stands for: 100, or more when that
+ *  would make it denser than any food can be. Its totals are kept either way. */
+function weightlessBasis(n: Nutrients): number {
+  const densest = Math.max(
+    n.kcal / MAX_KCAL_PER_100G,
+    Math.max(n.proteinG, n.carbsG, n.fatG) / MAX_MACRO_PER_100G
+  );
+  return Math.ceil(Math.max(1, densest) * 1000) / 10;
 }
 
 /**
@@ -111,21 +175,34 @@ export async function createRecipeFromFoods(
   const rank = new Map(foodIds.map((id, i) => [id, i]));
   foods.sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
 
-  const recipeName = (name?.trim() || UNTITLED_RECIPE).slice(0, MAX_RECIPE_NAME);
+  const recipeName = cleanLine(name, MAX_RECIPE_NAME) || UNTITLED_RECIPE;
 
   // One transaction so a failed ingredient insert doesn't leave an orphan
   // empty recipe in the user's list.
   const recipe = await db.$transaction(async (tx) => {
+    await lockForUser(tx, userId, "recipes");
+    const recent = await tx.recipe.findFirst({
+      where: {
+        userId,
+        name: recipeName,
+        createdAt: { gte: new Date(Date.now() - REPEAT_WINDOW_MS) },
+      },
+      orderBy: { createdAt: "desc" },
+      select: { id: true, ingredients: { select: { name: true } } },
+    });
+    const names = (list: { name: string }[]) =>
+      JSON.stringify(list.map((x) => x.name).sort());
+    if (recent && names(recent.ingredients) === names(foods)) return recent;
+
     const created = await tx.recipe.create({
       data: { userId, name: recipeName, totalWeightG: null },
     });
     await tx.recipeIngredient.createMany({
       data: foods.map((f, i) => {
-        // Quick-add rows (grams = 0) carry no real weight; treat them as a
-        // 100g basis so the snapshot equals the logged amounts and totals
-        // are preserved. We skip validateRecipeIngredient's input-sanity caps here:
+        // Quick-add rows (grams = 0) carry no real weight, so they get a
+        // stand-in one. We skip validateRecipeIngredient's input-sanity caps here:
         // these values come from real logged data, not free-form entry.
-        const basis = f.grams > 0 ? f.grams : 100;
+        const basis = f.grams > 0 ? f.grams : weightlessBasis(f);
         const per100 = roundNutrients(per100gOf(f, basis)!);
         return {
           recipeId: created.id,
@@ -136,7 +213,7 @@ export async function createRecipeFromFoods(
           per100ProteinG: per100.proteinG,
           per100CarbsG: per100.carbsG,
           per100FatG: per100.fatG,
-          grams: round1(basis),
+          grams: Math.max(0.1, round1(basis)),
           position: i,
         };
       }),
@@ -171,7 +248,7 @@ export async function addRecipeIngredients(
   });
   if (!owned) throw new Error("Recipe not found");
 
-  const data = inputs.map(validateRecipeIngredient);
+  const data = validateIngredients(inputs);
   // Append at the end. We use a simple max+1; the builder UI is single-user
   // and one-at-a-time so no race to design around.
   const last = await db.recipeIngredient.findFirst({
@@ -194,18 +271,17 @@ export async function updateRecipeIngredientGrams(
   grams: number
 ) {
   const userId = await requireUserId();
-  if (!Number.isFinite(grams) || grams <= 0 || grams > MAX_RECIPE_GRAMS) {
-    throw new Error("Invalid grams");
-  }
+  const rounded = recipeFigure(grams, MAX_RECIPE_GRAMS);
+  if (rounded == null) throw new Error("Invalid grams");
   // Ownership check via the parent recipe.
   const ing = await db.recipeIngredient.findFirst({
     where: { id: ingredientId, recipe: { userId } },
     select: { id: true, recipeId: true },
   });
-  if (!ing) return;
+  if (!ing) throw new Error("Ingredient not found");
   await db.recipeIngredient.update({
     where: { id: ingredientId },
-    data: { grams: round1(grams) },
+    data: { grams: rounded },
   });
   revalidatePath(`/recipes/${ing.recipeId}`);
 }
@@ -220,5 +296,3 @@ export async function removeRecipeIngredient(ingredientId: number) {
   await db.recipeIngredient.delete({ where: { id: ingredientId } });
   revalidatePath(`/recipes/${ing.recipeId}`);
 }
-
-

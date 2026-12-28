@@ -18,8 +18,8 @@ import {
   deleteMeal,
   ensureMealOnDay,
   moveMeal,
-  renameMeal,
   resetDay,
+  updateMeal,
 } from "@/app/actions/meals";
 import { dayKeyInTz, isFutureDayKey, timeInputValueInTz } from "@/lib/clock";
 import { getProfileTimezone } from "@/lib/clock.server";
@@ -28,7 +28,7 @@ import { syncTodaySnapshot } from "@/lib/daily-stats";
 import { db } from "@/lib/db";
 import { loadDayDetail } from "@/lib/day-detail";
 import { loadDayMealItems } from "@/lib/default-meals";
-import { roundNutrients, scaleFrom100g } from "@/lib/nutrition";
+import { scaleFrom100g } from "@/lib/nutrition";
 import { round1 } from "@/lib/utils";
 import { loadWeekSummary } from "@/lib/week";
 import { normalizeMealSort } from "@/lib/widget-order";
@@ -137,7 +137,7 @@ export function registerDiaryTools(server: McpServer) {
                   name: f.name,
                   brand: f.brand,
                   // 0 = a calories-only entry with no weight behind it.
-                  grams: f.grams,
+                  grams: round1(f.grams),
                   ...macrosOut(f),
                   recipe_id: f.recipeId,
                 })),
@@ -162,7 +162,7 @@ export function registerDiaryTools(server: McpServer) {
     {
       title: "Get daily history",
       description:
-        "Per-day totals for the recent past: calories and macros eaten, the calorie goal, TDEE and weight. Only days with something logged appear.",
+        "Per-day totals for the recent past: calories and macros eaten, the calorie goal, TDEE and weight. Only days with food, activity or a weigh-in appear; food_logged false means no food was logged that day, not that nothing was eaten.",
       inputSchema: z.object({
         days: z.number().int().min(1).max(365).default(14).describe("How many days back from today"),
       }),
@@ -173,6 +173,7 @@ export function registerDiaryTools(server: McpServer) {
       if (!history) throw new Error(SETUP_REQUIRED);
       return history.entries.map((e) => ({
         date: e.dayKey,
+        food_logged: e.hasFood,
         eaten: consumedOut(e.consumed),
         goal_kcal: e.calorieGoal,
         tdee: Math.round(e.tdeeKcal),
@@ -187,7 +188,7 @@ export function registerDiaryTools(server: McpServer) {
     {
       title: "Get a week",
       description:
-        "One week (the user's week start), day by day and in total: eaten, burned, the net and the weight change it predicts, plus each day's goal and what was left of it — the figure the app's own day page shows, and the one a Track goal is measured by. The current week by default; any date picks the week it falls in.",
+        "One week (the user's week start), day by day and in total: eaten, burned, the net and the weight change it predicts, plus each day's goal and what was left of it — the figure the app's own day page shows, and the one a Track goal is measured by. Totals and logged_days cover finished days only: today is in days but not in them. The current week by default; any date picks the week it falls in.",
       inputSchema: z.object({ date: dateSchema.optional() }),
       annotations: { readOnlyHint: true },
     },
@@ -237,10 +238,16 @@ export function registerDiaryTools(server: McpServer) {
     async ({ items, date, meal_id, meal_name, time }, userId) => {
       const tz = await getProfileTimezone(userId);
       const today = dayKeyInTz(tz);
-      const dayKey = date ?? today;
+      let dayKey = date ?? today;
 
       let options: LogFoodOptions;
       if (meal_id != null) {
+        // A meal already has its day; the food goes there whatever `date` says.
+        const meal = await ownedMeal(meal_id, userId);
+        dayKey = dayKeyInTz(tz, meal.loggedAt);
+        if (date && date !== dayKey) {
+          throw new Error(`Meal ${meal_id} is on ${dayKey}, not ${date}`);
+        }
         options = { mealId: meal_id };
       } else if (meal_name) {
         // The same name-on-the-day rule a default meal's card uses, so
@@ -254,12 +261,10 @@ export function registerDiaryTools(server: McpServer) {
       }
 
       const rows = items.map((item) => {
-        const grams = round1(item.grams ?? 0);
-        const nutrients = roundNutrients(
-          item.per_100g
-            ? scaleFrom100g(nutrientsIn(item.per_100g), grams)
-            : nutrientsIn(item.totals!)
-        );
+        const grams = item.grams ?? 0;
+        const nutrients = item.per_100g
+          ? scaleFrom100g(nutrientsIn(item.per_100g), grams)
+          : nutrientsIn(item.totals!);
         return {
           fdcId: item.fdc_id ?? null,
           recipeId: item.recipe_id ?? null,
@@ -270,7 +275,7 @@ export function registerDiaryTools(server: McpServer) {
         };
       });
       const { mealId } = await logFoods(rows, options);
-      const logged = rows.map((r) => ({ name: r.name, grams: r.grams, ...macrosOut(r) }));
+      const logged = rows.map((r) => ({ name: r.name, grams: round1(r.grams), ...macrosOut(r) }));
       return { meal_id: mealId, date: dayKey, logged };
     }
   );
@@ -307,7 +312,7 @@ export function registerDiaryTools(server: McpServer) {
         });
       }
       const after = await db.food.findUniqueOrThrow({ where: { id: food_id } });
-      return { food_id, name: after.name, grams: after.grams, ...macrosOut(after) };
+      return { food_id, name: after.name, grams: round1(after.grams), ...macrosOut(after) };
     }
   );
 
@@ -321,7 +326,8 @@ export function registerDiaryTools(server: McpServer) {
       annotations: { destructiveHint: true, idempotentHint: true },
     },
     async ({ food_ids }) => {
-      await deleteFoods(food_ids);
+      const ids = [...new Set(food_ids)];
+      return countOut("deleted", await deleteFoods(ids), ids.length);
     }
   );
 
@@ -339,7 +345,9 @@ export function registerDiaryTools(server: McpServer) {
       }),
     },
     async ({ food_ids, target_meal_id, copy }) => {
-      await (copy ? copyFoods : moveFoods)(food_ids, target_meal_id);
+      const ids = [...new Set(food_ids)];
+      const done = await (copy ? copyFoods : moveFoods)(ids, target_meal_id);
+      return countOut(copy ? "copied" : "moved", done, ids.length);
     }
   );
 
@@ -363,7 +371,7 @@ export function registerDiaryTools(server: McpServer) {
         ownedMeal(meal_id, userId),
         getProfileTimezone(userId),
       ]);
-      if (name) await renameMeal(meal_id, name);
+      if (name) await updateMeal(meal_id, { name });
       if (date || time) {
         await moveMeal(
           meal_id,
@@ -410,7 +418,7 @@ export function registerDiaryTools(server: McpServer) {
       annotations: { destructiveHint: true, idempotentHint: true },
     },
     async ({ meal_id }) => {
-      await deleteMeal(meal_id);
+      if (!(await deleteMeal(meal_id))) throw new Error(`No meal ${meal_id}`);
     }
   );
 
@@ -425,9 +433,16 @@ export function registerDiaryTools(server: McpServer) {
       annotations: { destructiveHint: true, idempotentHint: true },
     },
     async ({ date }) => {
-      await resetDay(date);
+      return { date, deleted_meals: await resetDay(date) };
     }
   );
+}
+
+/** What a change to several foods came to. None matching is an error: "ok"
+ *  would have the assistant tell the user it was done. */
+function countOut(verb: "deleted" | "moved" | "copied", done: number, asked: number) {
+  if (done === 0) throw new Error("None of those food_ids are in this diary");
+  return { [verb]: done, not_found: asked - done };
 }
 
 async function ownedMeal(id: number, userId: string) {

@@ -10,24 +10,21 @@ export function round1(n: number): number {
   return Math.round(n * 10) / 10;
 }
 
-// PostgreSQL `Int` (int4) bounds. Search results carry synthetic negative
-// fdcIds as display-only React keys (recipes, Open Food Facts, AI previews,
-// and curated local "Reference" rows). Local rows sit near -3e9, which is
-// BELOW int4's minimum — writing one to Food.fdcId / RecipeIngredient.fdcId
-// throws "value out of range for type integer". These synthetic ids are
-// never resolved back to a real source, so anything outside int4 is dropped
-// to null (the column's "no real reference" value) at the write boundary.
-const INT4_MIN = -2_147_483_648;
+// Search results carry synthetic negative fdcIds as display-only React keys:
+// recipes and Open Food Facts from -1e9 down, Recent, Reference and AI rows
+// further below, some past what a PostgreSQL `Int` can hold. None of them
+// resolves back to a source. A real reference is a positive USDA id or a
+// `-customFoodId`, which will never be anywhere near a billion.
+const FIRST_SYNTHETIC_ID = -1_000_000_000;
 const INT4_MAX = 2_147_483_647;
 
 /**
- * Returns `fdcId` only when it's a real, storable reference (a positive USDA
- * id or a `-customFoodId` pointer that fits int4). Out-of-range synthetic
- * display ids become null. Apply before persisting a logged food/ingredient.
+ * Returns `fdcId` only when it's a real, storable reference; synthetic display
+ * ids become null. Apply before persisting a logged food/ingredient.
  */
 export function persistableFdcId(fdcId: number | null): number | null {
   if (fdcId == null || !Number.isInteger(fdcId)) return null;
-  if (fdcId < INT4_MIN || fdcId > INT4_MAX) return null;
+  if (fdcId <= FIRST_SYNTHETIC_ID || fdcId > INT4_MAX) return null;
   return fdcId;
 }
 
@@ -67,6 +64,24 @@ export function sumBy<K extends string>(
 }
 
 /**
+ * Read a number the way people type them, or null if it isn't one.
+ *
+ * The one parser for form fields. `parseFloat` and `parseInt` stop at the
+ * first character they don't know and return what they have, so "8,000" saved
+ * as 8 and "72,5" as 72. Here a comma is a thousands separator when it groups
+ * digits in threes ("8,000", "1,234.5") and a decimal comma otherwise
+ * ("72,5"), and anything left over rejects the whole string.
+ */
+export function parseNumber(s: string): number | null {
+  let t = s.trim().replace(/(\d)[\s\u00a0\u202f](?=\d{3}(?!\d))/g, "$1");
+  if (/^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/.test(t)) t = t.replaceAll(",", "");
+  else if (/^[+-]?\d*,\d*$/.test(t)) t = t.replace(",", ".");
+  // Bare "." and "" have no digits; "1." is someone mid-keystroke and reads as 1.
+  if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(t)) return null;
+  return Number(t);
+}
+
+/**
  * Parse an optional non-negative integer from form input. Empty → null (a
  * valid "left blank"); a number outside [0, max] → "invalid" so the caller
  * can surface an error. Distinguishing the two is why this isn't
@@ -76,11 +91,10 @@ export function parseOptionalInt(
   v: string,
   max: number
 ): number | null | "invalid" {
-  const trimmed = v.trim();
-  if (trimmed === "") return null;
-  const n = parseInt(trimmed, 10);
-  if (!Number.isFinite(n) || n < 0 || n > max) return "invalid";
-  return n;
+  if (v.trim() === "") return null;
+  const n = parseNumber(v);
+  if (n === null || n < 0 || n > max) return "invalid";
+  return Math.round(n);
 }
 
 /**
@@ -93,9 +107,9 @@ export function parseOptionalInt(
  * what's visible; this handles the rest.
  */
 export function looseInt(value: string, min: number, max: number): number | null {
-  const n = parseInt(value.trim(), 10);
-  if (!Number.isFinite(n) || n < min || n > max) return null;
-  return n;
+  const n = parseNumber(value);
+  if (n === null || n < min || n > max) return null;
+  return Math.round(n);
 }
 
 /** The value if it's a finite number, else null — for JSON-shape guards. */
@@ -103,18 +117,13 @@ export function finiteNumberOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-/**
- * Parse a string into a finite number, optionally bounded. Returns null if
- * the string is empty, not a number, or out of range. Use at form-input
- * boundaries where partial entries like "1." or "" are expected.
- */
+/** `parseNumber`, optionally bounded: null when out of range. */
 export function parseFiniteNumber(
   s: string,
   opts?: { min?: number; max?: number }
 ): number | null {
-  if (s.trim() === "") return null;
-  const n = parseFloat(s);
-  if (!Number.isFinite(n)) return null;
+  const n = parseNumber(s);
+  if (n === null) return null;
   if (opts?.min != null && n < opts.min) return null;
   if (opts?.max != null && n > opts.max) return null;
   return n;

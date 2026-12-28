@@ -18,21 +18,18 @@ interface AppLinkProps extends Omit<LinkProps, "prefetch" | "transitionTypes"> {
    */
   direction?: "forward" | "back" | "none";
   /**
-   * Forces full RSC prefetch by default. All app pages are `force-dynamic`,
-   * so Next's "auto" prefetch would only fetch down to a loading.tsx
-   * boundary (we have none) — i.e. nothing useful. Setting `true` makes the
-   * full route + data prefetch on viewport entry, which the service worker
-   * then caches for instant repeat visits.
-   *
-   * Pass `false` for low-priority links (e.g. dropdown items not visible
-   * on first paint) or for routes that shouldn't be eagerly hit.
+   * Left unset, Next prefetches a route down to its loading.tsx: the skeleton
+   * is instant and the data loads on the tap. `true` renders the whole page on
+   * the server as soon as the link is visible — a screen of day links is a
+   * screen of database-backed renders, and the copy can be five minutes old by
+   * the time it's opened. `false` skips prefetching.
    */
   prefetch?: boolean;
 }
 
 export function AppLink({
   direction = "forward",
-  prefetch = true,
+  prefetch,
   onNavigate,
   ...props
 }: AppLinkProps) {
@@ -50,8 +47,13 @@ export function AppLink({
       transitionTypes={transitionTypes}
       onNavigate={(e) => {
         // Tell <NavProgress /> a navigation is starting. It debounces 100ms
-        // so the bar never shows for cache-hit-instant transitions.
-        window.dispatchEvent(new Event("kcals:nav-start"));
+        // so the bar never shows for cache-hit-instant transitions. A link to
+        // the page we're on never commits a new route, so nothing would end it.
+        const { href } = props;
+        const samePage =
+          typeof href === "string" &&
+          new URL(href, window.location.href).href === window.location.href;
+        if (!samePage) window.dispatchEvent(new Event("kcals:nav-start"));
         onNavigate?.(e);
       }}
     />

@@ -1,6 +1,20 @@
 // Formatting helpers for food/recipe rows. Pure functions, no DB access —
 // used in the UI for display and server-side to normalize names on write.
 
+/**
+ * One line of someone's typing, safe to store and show: control characters,
+ * text-direction overrides and line breaks become spaces, and it stops at `max`. Foods are shared with every
+ * user and read by AI assistants, so a name or brand must stay a short label,
+ * never a paragraph.
+ */
+export function cleanLine(s: string | null | undefined, max: number): string {
+  return (s ?? "")
+    .replace(/[\p{Cc}\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\s]+/gu, " ")
+    .trim()
+    .slice(0, max)
+    .trim();
+}
+
 export function titleCase(s: string): string {
   return s
     .toLowerCase()

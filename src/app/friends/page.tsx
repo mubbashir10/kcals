@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { ArrowLeft, UserPlus } from "lucide-react";
 
@@ -15,6 +16,7 @@ import {
 } from "@/lib/friends";
 import { getSession } from "@/lib/session";
 
+export const metadata: Metadata = { title: "Friends" };
 export const dynamic = "force-dynamic";
 
 export default async function FriendsPage() {
@@ -57,7 +59,8 @@ export default async function FriendsPage() {
         <div className="mb-8">
           <h1 className="font-heading text-3xl font-semibold tracking-tight">Friends</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Share your daily calories and goals with people you trust.
+            Friends see each other&apos;s calorie goals, macros, meals and recipes.
+            Your weight stays private unless you share it in Settings.
           </p>
         </div>
 

@@ -1,13 +1,13 @@
 "use server";
 
 import { db } from "@/lib/db";
+import type { Prisma } from "@/generated/prisma/client";
 import {
-  dayKeyInTz,
   instantOnDayInTz,
   isFutureDayKey,
+  shiftDayKey,
   startOfDayForDayKey,
 } from "@/lib/clock";
-import { shiftDayKey } from "@/lib/calendar-build";
 import {
   FOOD_MEAL_DAY_SELECT,
   foodDayKey,
@@ -17,12 +17,12 @@ import { getProfileTimezone } from "@/lib/clock.server";
 import { requireUserId } from "@/lib/session";
 import { round1 } from "@/lib/utils";
 import { revalidateDiary } from "@/lib/revalidate";
-import type { CaloriesCsvRow } from "@/lib/calories-csv";
+import { isImportableKcal, type CaloriesCsvRow } from "@/lib/calories-csv";
+import { MAX_IMPORT_ROWS, resolveCsvDate } from "@/lib/csv";
+import { clampMacroG } from "@/lib/nutrition";
 
-// NOTE: this file is "use server" — it may only export async functions, so the
-// types below are intentionally NOT exported (the client derives them via
-// `Awaited<ReturnType<...>>` and passes `CaloriesCsvRow[]`). Exporting a type
-// from a "use server" module triggers a runtime 500.
+// NOTE: this file is "use server" — it may only export async functions. The
+// client derives the result types via `Awaited<ReturnType<...>>`.
 
 type ClassifiedDay = {
   dayKey: string;
@@ -37,8 +37,8 @@ type Classification = {
   toCreate: ClassifiedDay[];
   // Days skipped because they already have logged food — never overwritten.
   existingDays: string[];
-  // Rows dropped: bad date, non-positive kcal, future date, or a second row
-  // for a day already claimed earlier in the same file.
+  // Rows dropped: bad date, unusable kcal, future date, a second row for a day
+  // already claimed earlier in the same file, or past the row limit.
   invalid: number;
 };
 
@@ -46,21 +46,22 @@ type Classification = {
 // that get written. Import re-runs this (not the cached preview) so a day that
 // gained food between preview and confirm is still protected.
 async function classify(
+  client: Pick<Prisma.TransactionClient, "food">,
   userId: string,
   tz: string,
   rows: CaloriesCsvRow[]
 ): Promise<Classification> {
   const byDay = new Map<string, ClassifiedDay>();
-  let invalid = 0;
+  let invalid = Math.max(0, rows.length - MAX_IMPORT_ROWS);
 
-  for (const r of rows) {
-    const d = new Date(r.date);
+  for (const r of rows.slice(0, MAX_IMPORT_ROWS)) {
+    const date = typeof r.date === "string" ? resolveCsvDate(tz, r.date) : null;
     const kcal = round1(r.kcal);
-    if (Number.isNaN(d.getTime()) || !Number.isFinite(kcal) || kcal <= 0) {
+    if (!date || !isImportableKcal(kcal)) {
       invalid++;
       continue;
     }
-    const dayKey = dayKeyInTz(tz, d);
+    const { dayKey } = date;
     if (isFutureDayKey(tz, dayKey) || byDay.has(dayKey)) {
       invalid++; // future day, or a duplicate row for a day already taken
       continue;
@@ -68,9 +69,9 @@ async function classify(
     byDay.set(dayKey, {
       dayKey,
       kcal,
-      proteinG: Math.max(0, round1(r.proteinG)),
-      carbsG: Math.max(0, round1(r.carbsG)),
-      fatG: Math.max(0, round1(r.fatG)),
+      proteinG: clampMacroG(r.proteinG),
+      carbsG: clampMacroG(r.carbsG),
+      fatG: clampMacroG(r.fatG),
     });
   }
 
@@ -87,7 +88,7 @@ async function classify(
     tz,
     shiftDayKey(dayKeys[dayKeys.length - 1], 1)
   );
-  const existing = await db.food.findMany({
+  const existing = await client.food.findMany({
     where: foodsOfMealsInRange(userId, rangeStart, rangeEnd),
     select: FOOD_MEAL_DAY_SELECT,
   });
@@ -107,7 +108,7 @@ async function classify(
 export async function previewCalorieImport(rows: CaloriesCsvRow[]) {
   const userId = await requireUserId();
   const tz = await getProfileTimezone(userId);
-  const { toCreate, existingDays, invalid } = await classify(userId, tz, rows);
+  const { toCreate, existingDays, invalid } = await classify(db, userId, tz, rows);
   return {
     importable: toCreate.length,
     existing: existingDays.length,
@@ -124,55 +125,60 @@ export async function previewCalorieImport(rows: CaloriesCsvRow[]) {
 export async function importCalorieDays(rows: CaloriesCsvRow[]) {
   const userId = await requireUserId();
   const tz = await getProfileTimezone(userId);
-  const { toCreate, existingDays, invalid } = await classify(userId, tz, rows);
 
-  if (toCreate.length > 0) {
-    const days = toCreate.map((day) => ({
-      ...day,
-      loggedAt: instantOnDayInTz(tz, day.dayKey, "12:00"),
-    }));
+  const result = await db.$transaction(
+    async (tx) => {
+      // One import at a time per person, with the "does this day have food?"
+      // check inside the lock, so a double tap can't import a file twice.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
+      const { toCreate, existingDays, invalid } = await classify(tx, userId, tz, rows);
 
-    // Bulk insert via createMany, not a per-day meal.create fan-out: a year of
-    // days is ~365 round-trips, which blows past the 5s default transaction
-    // timeout (P2028). createMany collapses each table to one statement. Foods
-    // are linked by matching meals back on their loggedAt — safe because every
-    // "Imported" meal is created here *with* a food, so a noon-local "Imported"
-    // meal can only exist on a day that has food, and such days are skipped.
-    await db.$transaction(
-      async (tx) => {
-        await tx.meal.createMany({
-          data: days.map((d) => ({ userId, name: "Imported", loggedAt: d.loggedAt })),
+      if (toCreate.length > 0) {
+        const dayByTime = new Map(
+          toCreate.map((day) => [
+            instantOnDayInTz(tz, day.dayKey, "12:00").getTime(),
+            day,
+          ])
+        );
+        const times = [...dayByTime.keys()].map((ms) => new Date(ms));
+
+        // Deleting an imported day's food leaves its empty meal behind; without
+        // this, importing the day again would put a second one beside it.
+        await tx.meal.deleteMany({
+          where: { userId, name: "Imported", loggedAt: { in: times }, foods: { none: {} } },
         });
-        const meals = await tx.meal.findMany({
-          where: {
-            userId,
-            name: "Imported",
-            loggedAt: { in: days.map((d) => d.loggedAt) },
-          },
+
+        // One statement per table, not a create per day: a year of days is ~365
+        // round-trips, which blows past the transaction timeout.
+        const meals = await tx.meal.createManyAndReturn({
+          data: times.map((loggedAt) => ({ userId, name: "Imported", loggedAt })),
           select: { id: true, loggedAt: true },
         });
-        const mealIdByTime = new Map(meals.map((m) => [m.loggedAt.getTime(), m.id]));
         await tx.food.createMany({
-          data: days.map((d) => ({
-            mealId: mealIdByTime.get(d.loggedAt.getTime())!,
-            fdcId: null,
-            name: "Imported",
-            grams: 0,
-            kcal: d.kcal,
-            proteinG: d.proteinG,
-            carbsG: d.carbsG,
-            fatG: d.fatG,
-            loggedAt: d.loggedAt,
-          })),
+          data: meals.map((meal) => {
+            const day = dayByTime.get(meal.loggedAt.getTime())!;
+            return {
+              mealId: meal.id,
+              fdcId: null,
+              name: "Imported",
+              grams: 0,
+              kcal: day.kcal,
+              proteinG: day.proteinG,
+              carbsG: day.carbsG,
+              fatG: day.fatG,
+              loggedAt: meal.loggedAt,
+            };
+          }),
         });
-      },
-      { timeout: 30000 }
-    );
-    revalidateDiary("/calories", "/diary");
-  }
+      }
+      return {
+        imported: toCreate.length,
+        skipped: existingDays.length + invalid,
+      };
+    },
+    { timeout: 30_000 }
+  );
 
-  return {
-    imported: toCreate.length,
-    skipped: existingDays.length + invalid,
-  };
+  if (result.imported > 0) revalidateDiary("/calories", "/diary");
+  return result;
 }

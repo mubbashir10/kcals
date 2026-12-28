@@ -52,6 +52,14 @@ const ACCESS_TTL_S = 60 * 60;
 const REFRESH_TTL_MS = 90 * 86400_000;
 
 // CIMD documents are tiny; anything bigger isn't one.
+// Registration is open to anyone, so it's capped across the board. A real
+// assistant registers once; dozens an hour is somebody filling the table.
+const MAX_REGISTRATIONS_PER_HOUR = 60;
+const MAX_REDIRECT_URI_LENGTH = 2_000;
+
+// Two copies of one client refreshing at the same moment isn't theft.
+const REFRESH_REPLAY_GRACE_MS = 60_000;
+
 const CLIENT_METADATA_MAX_BYTES = 16_384;
 const CLIENT_METADATA_TIMEOUT_MS = 5_000;
 
@@ -119,6 +127,7 @@ const BLOCKED_SCHEMES = new Set(["javascript:", "data:", "file:", "vbscript:", "
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 function isAllowedRedirectUri(uri: string): boolean {
+  if (uri.length > MAX_REDIRECT_URI_LENGTH) return false;
   let url: URL;
   try {
     url = new URL(uri);
@@ -176,7 +185,8 @@ async function fetchClientMetadataDocument(
   if (url.protocol !== "https:" || url.hash || url.username || url.password) {
     return null;
   }
-  const host = url.hostname;
+  // "localhost." is localhost: a trailing dot only marks the name as absolute.
+  const host = url.hostname.replace(/\.$/, "");
   if (
     LOOPBACK_HOSTS.has(host) ||
     host.endsWith(".local") ||
@@ -195,8 +205,8 @@ async function fetchClientMetadataDocument(
       signal: AbortSignal.timeout(CLIENT_METADATA_TIMEOUT_MS),
     });
     if (!res.ok) return null;
-    const text = await res.text();
-    if (text.length > CLIENT_METADATA_MAX_BYTES) return null;
+    const text = await readCapped(res, CLIENT_METADATA_MAX_BYTES);
+    if (text === null) return null;
     const doc = JSON.parse(text) as Record<string, unknown>;
 
     // The document must name itself, or anyone could point at someone
@@ -221,6 +231,20 @@ async function fetchClientMetadataDocument(
   } catch {
     return null;
   }
+}
+
+// The body as text, or null once it passes `maxBytes` — stopping there, since
+// the URL is a stranger's and the body can be as long as they like.
+async function readCapped(res: Response, maxBytes: number): Promise<string | null> {
+  if (!res.body) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > maxBytes) return null; // leaving the loop cancels the stream
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 async function resolveClient(clientId: string): Promise<OAuthClientInfo | null> {
@@ -271,6 +295,17 @@ export async function registerClient(input: unknown): Promise<OAuthResult> {
       400,
       OAuthErrorCode.InvalidClientMetadata,
       "grant_types must include authorization_code"
+    );
+  }
+
+  const recent = await db.oAuthClient.count({
+    where: { createdAt: { gt: new Date(Date.now() - 60 * 60_000) } },
+  });
+  if (recent >= MAX_REGISTRATIONS_PER_HOUR) {
+    return oauthError(
+      429,
+      OAuthErrorCode.TooManyRequests,
+      "Too many registrations right now. Try again in an hour."
     );
   }
 
@@ -544,6 +579,18 @@ export async function exchangeToken(
       where: { refreshTokenHash },
       select: { id: true, clientId: true, refreshExpiresAt: true },
     });
+    if (!grant) {
+      // A token that was already swapped for a newer pair: either the client
+      // or someone else is holding a copy, and there's no telling which. End
+      // the grant, so whoever took it loses access and the user reconnects.
+      await db.oAuthGrant.deleteMany({
+        where: {
+          previousRefreshHash: refreshTokenHash,
+          clientId,
+          lastUsedAt: { lt: new Date(Date.now() - REFRESH_REPLAY_GRACE_MS) },
+        },
+      });
+    }
     if (!grant || grant.refreshExpiresAt < new Date() || grant.clientId !== clientId) {
       return oauthError(400, OAuthErrorCode.InvalidGrant, "Refresh token is invalid or expired");
     }
@@ -552,7 +599,7 @@ export async function exchangeToken(
     const pair = newTokenPair();
     const { count } = await db.oAuthGrant.updateMany({
       where: { id: grant.id, refreshTokenHash },
-      data: pair.columns,
+      data: { ...pair.columns, previousRefreshHash: refreshTokenHash },
     });
     if (count === 0) {
       return oauthError(400, OAuthErrorCode.InvalidGrant, "Refresh token is invalid or expired");

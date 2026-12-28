@@ -3,20 +3,31 @@
 // route means we can show a distinct "searching the web with AI…"
 // indicator and we don't pay the latency on every keystroke.
 
-import { NextResponse } from "next/server";
-
+import {
+  aiLimitReached,
+  apiUserId,
+  privateJson,
+  signedOut,
+} from "@/lib/api-route";
 import { generateAiFood } from "@/lib/ai-food";
-import { requireUserId } from "@/lib/session";
+import { MAX_QUERY_CHARS } from "@/lib/food-search";
+import { takeQuota } from "@/lib/quota";
 
 export async function GET(req: Request) {
-  await requireUserId();
+  const userId = await apiUserId();
+  if (!userId) return signedOut();
   const { searchParams } = new URL(req.url);
-  const q = (searchParams.get("q") ?? "").trim();
+  const q = (searchParams.get("q") ?? "").trim().slice(0, MAX_QUERY_CHARS);
 
   if (q.length < 2) {
-    return NextResponse.json({ food: null });
+    return privateJson({ food: null });
   }
 
-  const food = await generateAiFood(q);
-  return NextResponse.json({ food });
+  if (!(await takeQuota(userId, "ai"))) return aiLimitReached();
+  try {
+    return privateJson({ food: await generateAiFood(q, req.signal) });
+  } catch (err) {
+    console.error("[foods/search/ai] failed", err);
+    return privateJson({ error: "The AI search failed. Try again." }, 502);
+  }
 }

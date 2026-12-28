@@ -5,30 +5,37 @@
 // client fires once per parsed item, has to run in parallel — Server
 // Actions are queued one at a time per client. The two stay together.
 
-import { NextResponse } from "next/server";
-
+import {
+  aiLimitReached,
+  apiUserId,
+  privateJson,
+  signedOut,
+} from "@/lib/api-route";
 import { listMealsOnDay } from "@/app/actions/meals";
 import { dayKeyInTz, isDayKey, timeInputValueInTz } from "@/lib/clock";
 import { getProfileTimezone } from "@/lib/clock.server";
 import { parseMealDump } from "@/lib/ai-meal";
-import { requireUserId } from "@/lib/session";
+import { takeQuota } from "@/lib/quota";
 
 export async function POST(req: Request) {
-  const userId = await requireUserId();
+  const userId = await apiUserId();
+  if (!userId) return signedOut();
 
   let body: unknown;
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Bad request" }, { status: 400 });
+    return privateJson({ error: "Bad request" }, 400);
   }
   const { text, dayKey } = (body ?? {}) as { text?: unknown; dayKey?: unknown };
   if (typeof text !== "string" || text.trim().length < 3) {
-    return NextResponse.json(
+    return privateJson(
       { error: "Tell me what you ate first." },
-      { status: 400 }
+      400
     );
   }
+
+  if (!(await takeQuota(userId, "ai"))) return aiLimitReached();
 
   const tz = await getProfileTimezone(userId);
   const day =
@@ -47,16 +54,17 @@ export async function POST(req: Request) {
   );
 
   try {
-    const dump = await parseMealDump(text, {
-      knownMealNames,
-      nowHhmm: timeInputValueInTz(new Date(), tz),
-    });
-    return NextResponse.json({ ...dump, dayKey: day });
+    const dump = await parseMealDump(
+      text,
+      { knownMealNames, nowHhmm: timeInputValueInTz(new Date(), tz) },
+      req.signal
+    );
+    return privateJson({ ...dump, dayKey: day });
   } catch (err) {
     console.error("[meals/parse] failed", err);
-    return NextResponse.json(
+    return privateJson(
       { error: "Couldn't read that. Try rewording it." },
-      { status: 502 }
+      502
     );
   }
 }

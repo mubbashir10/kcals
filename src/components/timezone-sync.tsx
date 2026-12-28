@@ -12,7 +12,8 @@ export function TimezoneSync() {
   useEffect(() => {
     try {
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      if (tz) void syncTimezone(tz);
+      // Offline is fine: the next launch tries again.
+      if (tz) syncTimezone(tz).catch(() => {});
     } catch {
       // Intl unavailable — leave the stored tz as-is.
     }

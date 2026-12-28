@@ -6,6 +6,9 @@
 
 import { unstable_cache } from "next/cache";
 
+import { fetchWithTimeout } from "@/lib/fetch-timeout";
+import { plausiblePer100g } from "@/lib/nutrition";
+
 import type { UsdaFood } from "./usda";
 
 // Note: OFF's v2 /api/v2/search ignores `search_terms` and returns popular
@@ -16,10 +19,12 @@ const SEARCH_URL = "https://world.openfoodfacts.org/cgi/search.pl";
 // OFF asks API consumers to identify themselves with a descriptive UA.
 const USER_AGENT = "kcals/1.0 (https://kcals.app)";
 
-// Synthetic-id range for OFF results. Must not collide with Custom foods
-// (which use -CustomFood.id, i.e. small negatives starting at -1).
-// Anything below this floor is OFF; above it (and < 0) is Custom.
-const OFF_ID_FLOOR = -1_000_000_000;
+// Synthetic-id range for OFF results: display-only React keys. Below int4's
+// minimum, so persistableFdcId() nulls one on any write, and clear of the
+// other sources' ranges (reference -3e9, recent -4e9, memory -5e9, recipes
+// -8e9). Ids fold to 9 digits, so this one spans -6e9 to -7e9.
+const OFF_ID_FLOOR = -6_000_000_000;
+const OFF_TIMEOUT_MS = 6_000;
 
 type OffProduct = {
   code?: string;
@@ -37,30 +42,29 @@ type OffSearchResponse = {
   count?: number;
 };
 
-function num(v: number | string | undefined): number {
-  if (typeof v === "number") return v;
-  if (typeof v === "string") {
-    const n = parseFloat(v);
-    return Number.isFinite(n) ? n : 0;
-  }
-  return 0;
+/** A stated figure, or null when the entry doesn't give one. */
+function stated(v: number | string | undefined): number | null {
+  const n = typeof v === "string" && v.trim() !== "" ? Number(v) : v;
+  return typeof n === "number" && Number.isFinite(n) ? n : null;
 }
 
-// Turn a barcode (string of digits) into a stable negative int safely below
-// OFF_ID_FLOOR, so React keys are unique and ids never clash with Custom.
+const num = (v: number | string | undefined) => stated(v) ?? 0;
+
+// Turn a barcode (string of digits) into a stable id below OFF_ID_FLOOR.
 function syntheticIdFromBarcode(code: string | undefined, fallback: number): number {
   const digits = (code ?? "").replace(/\D/g, "");
   if (!digits) return OFF_ID_FLOOR - fallback;
-  // Fold to 9 digits (well within int32) so we stay below the floor.
   const folded = parseInt(digits.slice(-9), 10) || fallback;
   return OFF_ID_FLOOR - folded;
 }
 
 // OFF responses are slow and change rarely; cache for 1 hour keyed on
 // (query, pageSize) so popular queries don't re-hit OFF on every search.
+// Throws when OFF is down, since a cached [] would hide it for the hour;
+// searchFoodLadder does the degrading.
 export const searchOpenFoodFacts = unstable_cache(
   searchOpenFoodFactsUncached,
-  ["off-search"],
+  ["off-search-v2"],
   { revalidate: 3600, tags: ["off-search"] }
 );
 
@@ -90,21 +94,12 @@ async function searchOpenFoodFactsUncached(
     ].join(",")
   );
 
-  let data: OffSearchResponse;
-  try {
-    const res = await fetch(url, {
-      headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-      cache: "no-store",
-    });
-    if (!res.ok) {
-      throw new Error(`OFF search error ${res.status}`);
-    }
-    data = (await res.json()) as OffSearchResponse;
-  } catch (err) {
-    // OFF can be flaky — never let it take down the whole search.
-    console.error("Open Food Facts search failed", err);
-    return [];
-  }
+  const res = await fetchWithTimeout(url, OFF_TIMEOUT_MS, {
+    headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`OFF search error ${res.status}`);
+  const data = (await res.json()) as OffSearchResponse;
 
   const products = data.products ?? [];
 
@@ -114,13 +109,16 @@ async function searchOpenFoodFactsUncached(
 
       // OFF stores kcal under "energy-kcal_100g". Some entries only have
       // kJ ("energy_100g" in kJ) — fall back to that, converted.
-      let kcal = num(n["energy-kcal_100g"]);
-      if (!kcal) {
-        const kj = num(n["energy_100g"]);
-        if (kj > 0) kcal = kj / 4.184;
-      }
-
-      if (!kcal || kcal <= 0 || kcal > 900) return null;
+      const kj = stated(n["energy_100g"]);
+      const kcal = stated(n["energy-kcal_100g"]) ?? (kj == null ? null : kj / 4.184);
+      if (kcal == null) return null;
+      const per100g = {
+        kcal,
+        proteinG: num(n["proteins_100g"]),
+        carbsG: num(n["carbohydrates_100g"]),
+        fatG: num(n["fat_100g"]),
+      };
+      if (!plausiblePer100g(per100g)) return null;
 
       const name =
         p.product_name?.trim() ||
@@ -139,12 +137,7 @@ async function searchOpenFoodFactsUncached(
         name,
         brand: p.brands?.split(",")[0]?.trim() || null,
         dataType: "OpenFoodFacts",
-        per100g: {
-          kcal,
-          proteinG: num(n["proteins_100g"]),
-          carbsG: num(n["carbohydrates_100g"]),
-          fatG: num(n["fat_100g"]),
-        },
+        per100g,
         servingSizeG: servingG,
         servingLabel: p.serving_size?.trim() || null,
       };

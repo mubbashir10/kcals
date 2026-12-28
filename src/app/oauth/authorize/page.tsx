@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { Check, X } from "lucide-react";
@@ -11,10 +12,12 @@ import { getRequestOrigin } from "@/lib/site";
 
 import { approveAuthorization, denyAuthorization, switchAccount } from "./actions";
 
+export const metadata: Metadata = { title: "Connect an assistant" };
+
 export const dynamic = "force-dynamic";
 
 // The OAuth consent screen an AI assistant sends the user to when it first
-// connects to kcals over MCP. Middleware bounces a signed-out visitor through
+// connects to kcals over MCP. The proxy bounces a signed-out visitor through
 // Google sign-in and back here with the query intact.
 export default async function AuthorizePage({
   searchParams,
@@ -35,7 +38,7 @@ export default async function AuthorizePage({
     return <Message title="Can't connect" body={result.message} />;
   }
 
-  // Middleware has already sent a signed-out visitor through sign-in.
+  // The proxy has already sent a signed-out visitor through sign-in.
   const session = await getSession();
   if (!session?.user?.id) throw new Error("Not signed in");
   const query = new URLSearchParams(params).toString();
@@ -60,7 +63,14 @@ export default async function AuthorizePage({
   // Where the code goes is the one thing a lookalike client can't fake, so
   // show it next to the name the client chose for itself.
   const redirectUrl = new URL(redirectUri);
-  const destination = redirectUrl.host || redirectUrl.protocol.replace(/:$/, "");
+  // Only an https host proves who that is. An app's own scheme can put any host
+  // after it ("evil://claude.ai"), so name the scheme and nothing else.
+  const destination =
+    redirectUrl.protocol === "https:"
+      ? redirectUrl.host
+      : redirectUrl.protocol === "http:"
+        ? `an app on this device (${redirectUrl.host})`
+        : `an app on this device (${redirectUrl.protocol.replace(/:$/, "")})`;
 
   return (
     <div className="relative flex flex-1 flex-col">
@@ -85,8 +95,8 @@ export default async function AuthorizePage({
             <span className="font-medium text-foreground">
               {session.user.email}
             </span>
-            : read your diary, weight and goals, log and delete food, and add
-            foods to the shared library.
+            : read your diary, weight and goals, see what your friends share
+            with you, log and delete food, and add foods to the shared library.
           </p>
           <p className="mt-2 text-xs text-muted-foreground">
             You can disconnect it any time in Settings.

@@ -2,7 +2,7 @@
 // noise, and an energy-balance "expected" weight projected from logged
 // calories. All weights in kg; callers convert for display.
 
-import { dayKeyToLocalDate } from "@/lib/clock";
+import { noonOnDayInTz } from "@/lib/clock";
 import { KCAL_PER_KG } from "@/lib/goal";
 
 export type WeightPoint = { date: string; weightKg: number };
@@ -29,12 +29,13 @@ export function dailyWeights(
 // so the line starts on the scale rather than ramping up from zero.
 export function trendSeries(
   daily: { dayKey: string; weightKg: number }[],
+  tz: string,
   alpha: number = DEFAULT_ALPHA
 ): WeightPoint[] {
   let trend = 0;
   return daily.map((d, i) => {
     trend = i === 0 ? d.weightKg : trend + alpha * (d.weightKg - trend);
-    return { date: dayKeyToLocalDate(d.dayKey).toISOString(), weightKg: trend };
+    return { date: noonOnDayInTz(tz, d.dayKey).toISOString(), weightKg: trend };
   });
 }
 
@@ -46,20 +47,23 @@ export function trendSeries(
 export function expectedSeries(opts: {
   anchorDayKey: string;
   anchorWeightKg: number;
+  /** Any order — it's accumulated by date here. */
   netByDay: { dayKey: string; netKcal: number }[];
+  tz: string;
 }): WeightPoint[] {
   const out: WeightPoint[] = [
     {
-      date: dayKeyToLocalDate(opts.anchorDayKey).toISOString(),
+      date: noonOnDayInTz(opts.tz, opts.anchorDayKey).toISOString(),
       weightKg: opts.anchorWeightKg,
     },
   ];
   let cumKcal = 0;
-  for (const d of opts.netByDay) {
+  const byDate = [...opts.netByDay].sort((a, b) => a.dayKey.localeCompare(b.dayKey));
+  for (const d of byDate) {
     if (d.dayKey <= opts.anchorDayKey) continue;
     cumKcal += d.netKcal;
     out.push({
-      date: dayKeyToLocalDate(d.dayKey).toISOString(),
+      date: noonOnDayInTz(opts.tz, d.dayKey).toISOString(),
       weightKg: opts.anchorWeightKg + cumKcal / KCAL_PER_KG,
     });
   }

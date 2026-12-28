@@ -61,6 +61,16 @@ function ScanLabelSteps({
   const cameraRef = useRef<HTMLInputElement>(null);
   const libraryRef = useRef<HTMLInputElement>(null);
   const read = useRef<AbortController | null>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
+  // Each step replaces the controls of the one before, focused button and all.
+  const kind = step.kind;
+  const shownKind = useRef(kind);
+  useEffect(() => {
+    if (shownKind.current === kind) return;
+    shownKind.current = kind;
+    titleRef.current?.focus();
+  }, [kind]);
 
   useEffect(() => () => read.current?.abort(), []);
   useEffect(() => {
@@ -119,7 +129,11 @@ function ScanLabelSteps({
 
   return (
     <>
-      <DialogTitle className="text-base font-semibold">
+      <DialogTitle
+        ref={titleRef}
+        tabIndex={-1}
+        className="text-base font-semibold outline-none"
+      >
         {reviewing ? "Check the numbers" : "Scan a label"}
       </DialogTitle>
       <DialogDescription className="text-xs text-muted-foreground">

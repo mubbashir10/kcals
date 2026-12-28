@@ -14,6 +14,7 @@ import {
   visibleRecipeResult,
   type FoodSearchResult,
 } from "@/lib/food-search";
+import { cleanLine } from "@/lib/food-format";
 import { ingredientBasis, type Nutrients } from "@/lib/nutrition";
 import { normalizeUnit } from "@/lib/portion";
 import { visibleRecipeIds } from "@/lib/recipe-link";
@@ -22,7 +23,7 @@ import { persistableFdcId, round1 } from "@/lib/utils";
 
 // Synthetic fdcId floor for a remembered snapshot with no storable source.
 // Below int4's minimum so persistableFdcId() nulls it on any write, and
-// clear of the recipe (-1e9), reference (-3e9) and recent (-4e9) ranges so
+// clear of the other display-only ranges (see openfoodfacts.ts) so
 // it can't collide with a ladder row's React key.
 const MEMORY_FDC_FLOOR = -5_000_000_000;
 
@@ -137,15 +138,15 @@ export async function rememberFoods(
         recipeId: f.recipeId,
         // A recipe's fdcId is a display-only offset; the recipe is the pointer.
         fdcId: f.recipeId != null ? null : persistableFdcId(f.fdcId),
-        name: f.name.trim().slice(0, 200),
-        brand: f.brand?.trim().slice(0, 120) || null,
+        name: cleanLine(f.name, 200),
+        brand: cleanLine(f.brand, 120) || null,
         dataType: f.dataType.slice(0, 40),
         ...per100,
         servingSizeG:
           f.servingSizeG != null && f.servingSizeG > 0
             ? round1(f.servingSizeG)
             : null,
-        servingLabel: f.servingLabel?.slice(0, 60) || null,
+        servingLabel: cleanLine(f.servingLabel, 60) || null,
       };
       return db.foodMemory.upsert({
         where: { userId_phrase: { userId, phrase } },

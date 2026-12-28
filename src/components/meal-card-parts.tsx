@@ -6,24 +6,27 @@ import type { MacroGrams } from "@/lib/nutrition";
 import { cn, round1 } from "@/lib/utils";
 
 export function MealTitle({
+  as: Name = "h3",
   name,
   time,
   className,
 }: {
+  /** "span" when the caller already wraps the title in a heading. */
+  as?: "h3" | "span";
   name: string;
   time: string;
   className?: string;
 }) {
   return (
     <>
-      <h3
+      <Name
         className={cn(
           "truncate font-heading text-lg font-semibold tracking-tight",
           className
         )}
       >
         {name}
-      </h3>
+      </Name>
       <time className="shrink-0 text-xs text-muted-foreground tabular-nums">
         {time}
       </time>
@@ -82,6 +85,38 @@ export function KcalColumn({
         {Math.round(kcal)}
       </span>
       <span className="ml-1 text-[11px] text-muted-foreground">kcal</span>
+    </div>
+  );
+}
+
+/** One figure of a portion preview: the number over its label. */
+export function Stat({
+  label,
+  value,
+  unit,
+  emphasis,
+}: {
+  label: string;
+  value: number;
+  unit?: string;
+  emphasis?: boolean;
+}) {
+  return (
+    <div className="text-center">
+      <div
+        className={cn(
+          "tabular-nums tracking-tight",
+          emphasis ? "text-xl font-semibold" : "text-base font-medium"
+        )}
+      >
+        {value}
+        {unit && (
+          <span className="ml-0.5 text-xs font-normal text-muted-foreground">
+            {unit}
+          </span>
+        )}
+      </div>
+      <div className="text-xs font-medium text-muted-foreground">{label}</div>
     </div>
   );
 }

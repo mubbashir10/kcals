@@ -14,7 +14,7 @@ import { Calendar } from "@/components/ui/calendar";
 import { cn } from "@/lib/utils";
 import { metricColor } from "@/lib/metric-colors";
 import { formatYMD } from "@/lib/calendar-build";
-import { dayKeyToLocalDate } from "@/lib/clock";
+import { dayKeyToLocalDate, formatLongDateInTz, noonOnDayInTz } from "@/lib/clock";
 
 export type DayMarkerInput = {
   dayKey: string; // "YYYY-MM-DD"
@@ -26,21 +26,15 @@ export type DayMarkerInput = {
 export function MarkerCalendar({
   monthKey,
   markers,
-  onMonthChange,
-  navigable = true,
+  todayKey,
   selectHref = false,
   selectedKey,
   className,
 }: {
   monthKey: string; // "YYYY-MM"
   markers: DayMarkerInput[];
-  /**
-   * Called when the user clicks the rdp prev/next month buttons. Caller can
-   * push a new URL to refresh server data for the new month.
-   */
-  onMonthChange?: (newMonthKey: string) => void;
-  /** Show prev/next buttons. Off for the home widget (current month only). */
-  navigable?: boolean;
+  /** Today in the user's timezone, which the device clock may not agree with. */
+  todayKey: string;
   /** Link cells to `/calendar?d=…` (select-in-place) instead of `/day/…`. */
   selectHref?: boolean;
   /** dayKey to render as the selected cell (only meaningful with selectHref). */
@@ -70,13 +64,8 @@ export function MarkerCalendar({
     [selectedKey]
   );
 
-  // Today's calendar date for disabling future-day clicks (we still render
-  // future cells, just non-interactive).
-  const todayMidnight = useMemo(() => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d;
-  }, []);
+  // Future cells still render, just non-interactive.
+  const today = useMemo(() => dayKeyToLocalDate(todayKey), [todayKey]);
 
   // Stable-per-config DayButton so cells know the link target. rdp re-mounts
   // cells only when this identity changes (i.e. month or link mode changes).
@@ -88,11 +77,9 @@ export function MarkerCalendar({
   return (
     <Calendar
       month={monthDate}
-      onMonthChange={(d) => {
-        const newKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-        onMonthChange?.(newKey);
-      }}
-      hideNavigation={!navigable}
+      today={today}
+      // The page has its own prev/next links, which refetch the markers.
+      hideNavigation
       // rdp only renders a DayButton (where our marker dots live) when it
       // sees the calendar as "interactive" — i.e. either `mode` or
       // `onDayClick` is set. We aren't a date-picker; the custom DayButton
@@ -103,7 +90,7 @@ export function MarkerCalendar({
         hasWeight: weightDates,
         hasActivity: activityDates,
         selectedDay: selectedDates,
-        future: { after: todayMidnight },
+        future: { after: today },
       }}
       // Hide rdp's month caption — every consumer renders its own header
       // (widget title or page H1), so showing it again is duplication.
@@ -116,7 +103,7 @@ export function MarkerCalendar({
 
 const NOOP = () => {};
 
-// Custom DayButton factory: renders an <AppLink> so each cell prefetches and
+// Custom DayButton factory: renders an <AppLink> so each cell
 // supports open-in-new-tab. react-day-picker passes us the day + modifiers;
 // we ignore the button-specific props (onClick/onKeyDown) since navigation
 // handles them.
@@ -133,7 +120,7 @@ function makeDayButton(monthKey: string, selectHref: boolean) {
         className={cn(
           "inline-flex h-8 w-8 items-center justify-center rounded-full text-sm font-medium tabular-nums leading-none sm:h-9 sm:w-9 sm:text-base",
           modifiers.today
-            ? "bg-grad-primary text-primary-foreground shadow-glow"
+            ? "bg-grad-primary text-white shadow-glow"
             : selected
               ? "text-primary"
               : dim
@@ -148,26 +135,23 @@ function makeDayButton(monthKey: string, selectHref: boolean) {
     );
 
     const dots = (
-      <span className="flex h-1 items-center gap-0.5">
+      <span aria-hidden className="flex h-1 items-center gap-0.5">
         {modifiers.hasWeight && (
           <span
             className="h-1 w-1 rounded-full"
             style={{ backgroundColor: metricColor.weight }}
-            aria-label="weight logged"
           />
         )}
         {modifiers.hasActivity && (
           <span
             className="h-1 w-1 rounded-full"
             style={{ backgroundColor: metricColor.activity }}
-            aria-label="activity logged"
           />
         )}
         {modifiers.hasFood && (
           <span
             className="h-1 w-1 rounded-full"
             style={{ backgroundColor: metricColor.energy }}
-            aria-label="food logged"
           />
         )}
       </span>
@@ -193,13 +177,24 @@ function makeDayButton(monthKey: string, selectHref: boolean) {
       );
     }
 
+    const logged = [
+      modifiers.hasFood && "food",
+      modifiers.hasWeight && "weight",
+      modifiers.hasActivity && "activity",
+    ].filter(Boolean);
+    const label =
+      formatLongDateInTz(noonOnDayInTz("UTC", dateKey), "UTC") +
+      (modifiers.today ? ", today" : "") +
+      (logged.length > 0 ? `, ${logged.join(", ")} logged` : "");
+
     return (
       <AppLink
         href={
           selectHref ? `/calendar?m=${monthKey}&d=${dateKey}` : `/day/${dateKey}`
         }
+        prefetch={false} // a month of them is on screen at once
         direction={selectHref ? "none" : "forward"}
-        aria-label={`Open ${dateKey}`}
+        aria-label={label}
         aria-current={selected ? "date" : undefined}
         className={cn(
           className,

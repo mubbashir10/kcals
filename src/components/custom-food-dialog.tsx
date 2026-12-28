@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -19,7 +19,9 @@ import {
   type CustomFoodInput,
 } from "@/app/actions/custom-foods";
 import { draftOfSaved, type CustomFoodDraft } from "@/lib/custom-food";
-import { roundN } from "@/lib/utils";
+import { MAX_MACRO_PER_100G } from "@/lib/nutrition";
+import { useSave } from "@/lib/use-save";
+import { parseFiniteNumber, roundN } from "@/lib/utils";
 
 // An existing custom food being edited. Macros are per-100g (as stored).
 export type EditableCustomFood = {
@@ -124,15 +126,15 @@ export function CustomFoodForm({
   ).length;
 
   const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   // Switching mode rescales the displayed values so their meaning is preserved
   // (per-serving 309 ⇄ per-100g 386). Without a valid serving size there's
   // nothing to scale by, so the toggle just relabels.
   function changeMode(next: CustomFoodDraft["basis"]) {
     if (next === mode) return;
-    const grams = parseFloat(servingG);
-    if (Number.isFinite(grams) && grams > 0) {
+    const grams = parseFiniteNumber(servingG);
+    if (grams != null && grams > 0) {
       const factor = next === "perServing" ? grams / 100 : 100 / grams;
       setKcal((v) => convertField(v, factor));
       setProtein((v) => convertField(v, factor));
@@ -156,17 +158,22 @@ export function CustomFoodForm({
       return;
     }
 
-    const k = parseFloat(kcal);
-    if (!Number.isFinite(k) || k <= 0) {
-      setError("Calories is required.");
+    // Zero is a real answer: water, diet drinks, black coffee.
+    const k = parseFiniteNumber(kcal, { min: 0 });
+    if (k == null) {
+      setError(
+        kcal.trim() === ""
+          ? "Calories is required. Enter 0 if it has none."
+          : "Calories must be a number."
+      );
       return;
     }
 
     let scale = 1;
     let savedServingG: number | null = null;
     if (mode === "perServing") {
-      const grams = parseFloat(servingG);
-      if (!Number.isFinite(grams) || grams <= 0) {
+      const grams = parseFiniteNumber(servingG);
+      if (grams == null || grams <= 0) {
         setError("Serving size in grams is required when entering per-serving values.");
         return;
       }
@@ -175,8 +182,33 @@ export function CustomFoodForm({
     } else {
       // Per-100g entry needs no scaling, but preserve an existing serving
       // size (prefilled when editing) so saving doesn't wipe it.
-      const grams = parseFloat(servingG);
-      savedServingG = Number.isFinite(grams) && grams > 0 ? grams : null;
+      const grams = parseFiniteNumber(servingG);
+      savedServingG = grams != null && grams > 0 ? grams : null;
+    }
+
+    // Checked here because the server's own message never reaches the browser.
+    for (const [label, text, max] of [
+      ["Protein", protein, MAX_MACRO_PER_100G],
+      ["Carbs", carbs, MAX_MACRO_PER_100G],
+      ["Fat", fat, MAX_MACRO_PER_100G],
+      ["Fiber", fiber, MAX_MACRO_PER_100G],
+      ["Sugar", sugar, MAX_MACRO_PER_100G],
+      ["Saturated fat", satFat, MAX_MACRO_PER_100G],
+      ["Sodium", sodium, Infinity],
+      ["Cholesterol", cholesterol, Infinity],
+    ] as const) {
+      if (text.trim() === "") continue;
+      const n = parseFiniteNumber(text, { min: 0 });
+      if (n == null) {
+        setError(`${label} must be a number, or left blank.`);
+        return;
+      }
+      if (n * scale > max + 0.05) {
+        setError(
+          `${label} works out to more than ${max} g per 100 g. Check it against the serving size.`
+        );
+        return;
+      }
     }
 
     const per100 = {
@@ -192,7 +224,7 @@ export function CustomFoodForm({
     };
 
     if (per100.kcal > 900) {
-      setError("That works out to > 900 kcal/100g — double-check the serving size.");
+      setError("That works out to more than 900 kcal per 100 g. Check the serving size.");
       return;
     }
 
@@ -203,8 +235,8 @@ export function CustomFoodForm({
       servingSizeG: savedServingG,
       servingLabel: servingLabel.trim() || null,
     };
-    startTransition(async () => {
-      try {
+    save(
+      async () => {
         let id: number;
         if (editing) {
           id = editing.id;
@@ -213,10 +245,9 @@ export function CustomFoodForm({
           id = await createCustomFood(input);
         }
         onSaved(id, input);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Couldn't save");
-      }
-    });
+      },
+      { onError: () => setError("Couldn't save. Try again.") }
+    );
   }
 
   return (
@@ -229,6 +260,7 @@ export function CustomFoodForm({
             // With the name already read off the pack, focusing it would only
             // raise the keyboard over the figures to check.
             autoFocus={!draft || name === ""}
+            maxLength={120}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Mom's lasagna"
@@ -252,7 +284,11 @@ export function CustomFoodForm({
         <Label className="text-xs font-medium text-muted-foreground">
           Values are
         </Label>
-        <div className="inline-flex w-full rounded-full bg-muted p-1">
+        <div
+          role="group"
+          aria-label="Values are"
+          className="inline-flex w-full rounded-full bg-muted p-1"
+        >
           {(
             [
               { v: "perServing", label: "Per serving" },
@@ -264,6 +300,7 @@ export function CustomFoodForm({
               <button
                 key={opt.v}
                 type="button"
+                aria-pressed={active}
                 onClick={() => changeMode(opt.v)}
                 className={
                   "flex-1 rounded-full px-3 py-1.5 text-[11px] font-medium transition-all " +
@@ -340,6 +377,7 @@ export function CustomFoodForm({
       {/* Optional details */}
       <button
         type="button"
+        aria-expanded={moreOpen}
         onClick={() => setMoreOpen((v) => !v)}
         className="flex w-full items-center justify-between rounded-lg px-1 py-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
       >
@@ -447,12 +485,12 @@ function Field({
           {label}
         </Label>
         {optional && (
-          <span className="text-xs font-medium text-muted-foreground/60">
+          <span className="text-xs font-medium text-muted-foreground">
             Optional
           </span>
         )}
         {required && (
-          <span className="text-xs font-medium text-muted-foreground/60">
+          <span className="text-xs font-medium text-muted-foreground">
             Required
           </span>
         )}
@@ -501,14 +539,13 @@ function NutrientField({
 // Rescale a field's displayed value when toggling modes. Empty/invalid as-is.
 function convertField(s: string, factor: number): string {
   if (s.trim() === "") return "";
-  const n = parseFloat(s);
-  if (!Number.isFinite(n)) return s;
+  const n = parseFiniteNumber(s);
+  if (n == null) return s;
   return String(roundN(n * factor, 2));
 }
 
 function scaledOrNull(s: string, scale: number): number | null {
   if (s.trim() === "") return null;
-  const n = parseFloat(s);
-  if (!Number.isFinite(n) || n < 0) return null;
-  return n * scale;
+  const n = parseFiniteNumber(s, { min: 0 });
+  return n == null ? null : n * scale;
 }

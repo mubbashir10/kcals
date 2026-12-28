@@ -2,7 +2,7 @@
 
 import { db } from "@/lib/db";
 import { buildDailySnapshot } from "@/lib/daily-snapshot";
-import { dayKeyInTz, startOfDayInTz } from "@/lib/clock";
+import { dayKeyInTz, dayRange } from "@/lib/clock";
 import { computeDayTargets } from "@/lib/day-energy";
 import { sumBy } from "@/lib/utils";
 
@@ -133,18 +133,19 @@ export async function listFriendSummaries(
 
   const profileByUser = new Map(profiles.map((p) => [p.userId, p]));
 
-  // Per-friend day boundaries. dayKey/startOfDay depend on the friend's
+  // Per-friend day boundaries. the day depends on the friend's
   // own timezone, so compute them up front.
-  const todayKeyByUser = new Map<string, string>();
+  const todayByUser = new Map<string, { key: string; start: Date; end: Date }>();
   let earliestStart: Date | null = null;
   for (const p of profiles) {
     const tz = p.timezone || "UTC";
-    todayKeyByUser.set(p.userId, dayKeyInTz(tz, now));
-    const start = startOfDayInTz(tz, now);
+    const key = dayKeyInTz(tz, now);
+    const { start, end } = dayRange(tz, key);
+    todayByUser.set(p.userId, { key, start, end });
     if (earliestStart == null || start < earliestStart) earliestStart = start;
   }
 
-  const dayKeys = Array.from(new Set(todayKeyByUser.values()));
+  const dayKeys = Array.from(new Set([...todayByUser.values()].map((d) => d.key)));
 
   const [activityLogs, meals] = await Promise.all([
     dayKeys.length > 0
@@ -198,10 +199,8 @@ export async function listFriendSummaries(
       };
     }
 
-    const tz = profile.timezone || "UTC";
-    const start = startOfDayInTz(tz, now);
-    const todayKey = todayKeyByUser.get(u.id)!;
-    const activity = activityByUserDay.get(`${u.id}:${todayKey}`) ?? null;
+    const today = todayByUser.get(u.id)!;
+    const activity = activityByUserDay.get(`${u.id}:${today.key}`) ?? null;
 
     // Recomputed from their current profile and today's row rather than read
     // off the stored snapshot, exactly as loadDailyStats does — it's their
@@ -215,7 +214,7 @@ export async function listFriendSummaries(
     });
 
     const todaysFoods = meals
-      .filter((m) => m.userId === u.id && m.loggedAt >= start)
+      .filter((m) => m.userId === u.id && m.loggedAt >= today.start && m.loggedAt < today.end)
       .flatMap((m) => m.foods);
 
     return {
@@ -260,6 +259,24 @@ export async function pendingInvitesFromUser(userId: string) {
     },
     orderBy: { createdAt: "desc" },
   });
+}
+
+/**
+ * `where` for the open invites between two people, in either direction. Once
+ * they're friends these have nothing left to ask, and once they aren't any more
+ * a leftover one would let either side undo the removal.
+ */
+export function openInvitesBetween(
+  a: { id: string; email: string },
+  b: { id: string; email: string }
+) {
+  return {
+    acceptedAt: null,
+    OR: [
+      { inviterId: a.id, email: normEmail(b.email) },
+      { inviterId: b.id, email: normEmail(a.email) },
+    ],
+  };
 }
 
 export { normEmail };

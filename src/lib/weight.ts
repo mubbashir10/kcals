@@ -10,13 +10,14 @@ export function weekAgoFrom(now: Date): Date {
 /**
  * Change between the newest weigh-in and the newest one at least a week old.
  * Null when either end is missing, so "no baseline yet" reads as "no trend"
- * rather than as zero change.
+ * rather than as zero change. The same goes for one weigh-in being both ends:
+ * nothing newer than a week has been logged to compare.
  */
 export function weightDelta7dKg(
-  latest: { weightKg: number } | null,
-  baseline: { weightKg: number } | null
+  latest: { id: number; weightKg: number } | null,
+  baseline: { id: number; weightKg: number } | null
 ): number | null {
-  if (!latest || !baseline) return null;
+  if (!latest || !baseline || latest.id === baseline.id) return null;
   return latest.weightKg - baseline.weightKg;
 }
 

@@ -61,8 +61,8 @@ export function computeKcalOffset(
 // silently hands back a target the user didn't pick. Under-BMR targets get a
 // heads-up in the UI instead; see isBelowBmr.
 //
-// For track, the user picks the number directly and we respect it verbatim.
-// Falls back to TDEE when track is selected but no number is set yet.
+// For track, the user picks the number directly; only the lactation floor below
+// can lift it. Falls back to TDEE when no number is set yet.
 //
 // `minKcal` is the one real floor — the lactation minimum that protects milk
 // supply. It's capped at TDEE so it can only lift a *deficit* back up, never
@@ -92,17 +92,16 @@ export function isBelowBmr(target: number, bmr: number): boolean {
   return target < Math.round(bmr);
 }
 
-export function goalTypeLabel(type: GoalType): string {
-  switch (type) {
-    case "loss":
-      return "Lose";
-    case "gain":
-      return "Gain";
-    case "maintain":
-      return "Maintain";
-    case "track":
-      return "Track";
-  }
+/**
+ * Whether a weight change goes the way the user wants. Down isn't good news to
+ * someone gaining, and with no direction chosen it's neither.
+ */
+export function weightChangeTone(
+  deltaKg: number,
+  goalType: GoalType
+): "good" | "bad" | "neutral" {
+  if (deltaKg === 0 || (goalType !== "loss" && goalType !== "gain")) return "neutral";
+  return deltaKg < 0 === (goalType === "loss") ? "good" : "bad";
 }
 
 export function goalPaceLabel(pace: GoalPace): string {

@@ -7,10 +7,12 @@
 
 import {
   clampMacroG,
+  MAX_KCAL_PER_100G,
   MAX_MACRO_PER_100G,
   type Nutrients,
   type Per100Basis,
 } from "@/lib/nutrition";
+import { cleanLine } from "@/lib/food-format";
 import { persistableFdcId, round1 } from "@/lib/utils";
 
 /** Recipe ingredients are stored per 100 g, so macros cap at 100 g. */
@@ -39,9 +41,10 @@ export type RecipeMetaInput = {
 export const MAX_RECIPE_NAME = 120;
 export const MAX_RECIPE_GRAMS = 50000;
 export const MAX_RECIPE_SERVINGS = 100;
+export const MAX_RECIPE_INGREDIENTS = 200;
 export const UNTITLED_RECIPE = "Untitled recipe";
 
-/** A recipe's servings or total weight as it would be stored: rounded to
+/** A recipe's servings, total weight or ingredient weight as it would be stored: rounded to
  *  0.1, above 0 and at most `max`. Null for anything else, including null. */
 export function recipeFigure(n: number | null, max: number): number | null {
   if (n == null || !Number.isFinite(n)) return null;
@@ -50,7 +53,7 @@ export function recipeFigure(n: number | null, max: number): number | null {
 }
 
 export function validateRecipeMeta(input: RecipeMetaInput): RecipeMetaInput {
-  const name = input.name.trim();
+  const name = cleanLine(input.name, MAX_RECIPE_NAME + 1);
   if (name.length === 0) throw new Error("Recipe name is required");
   if (name.length > MAX_RECIPE_NAME) throw new Error("Recipe name is too long");
   const totalWeightG = recipeFigure(input.totalWeightG, MAX_RECIPE_GRAMS);
@@ -65,9 +68,10 @@ export function validateRecipeMeta(input: RecipeMetaInput): RecipeMetaInput {
 /** A food's per-100 g numbers as a snapshot stores them (a recipe
  *  ingredient, a remembered food), or null when no food has them. */
 export function per100Snapshot(n: Nutrients): Per100Basis | null {
-  if (!Number.isFinite(n.kcal) || n.kcal < 0 || n.kcal > 1000) return null;
+  const kcal = round1(n.kcal);
+  if (!Number.isFinite(kcal) || kcal < 0 || kcal > MAX_KCAL_PER_100G) return null;
   return {
-    per100Kcal: round1(n.kcal),
+    per100Kcal: kcal,
     per100ProteinG: clampMacroPer100(n.proteinG),
     per100CarbsG: clampMacroPer100(n.carbsG),
     per100FatG: clampMacroPer100(n.fatG),
@@ -77,15 +81,10 @@ export function per100Snapshot(n: Nutrients): Per100Basis | null {
 export function validateRecipeIngredient(
   input: RecipeIngredientInput
 ): RecipeIngredientInput {
-  const name = input.name.trim();
+  const name = cleanLine(input.name, 200);
   if (name.length === 0) throw new Error("Ingredient name is required");
-  if (
-    !Number.isFinite(input.grams) ||
-    input.grams <= 0 ||
-    input.grams > MAX_RECIPE_GRAMS
-  ) {
-    throw new Error("Invalid ingredient grams");
-  }
+  const grams = recipeFigure(input.grams, MAX_RECIPE_GRAMS);
+  if (grams == null) throw new Error("Invalid ingredient grams");
   const per100 = per100Snapshot({
     kcal: input.per100Kcal,
     proteinG: input.per100ProteinG,
@@ -98,8 +97,8 @@ export function validateRecipeIngredient(
     // minimum and would throw on insert — keep only real, storable refs.
     fdcId: persistableFdcId(input.fdcId),
     name,
-    brand: input.brand?.trim() || null,
+    brand: cleanLine(input.brand, 120) || null,
     ...per100,
-    grams: round1(input.grams),
+    grams,
   };
 }

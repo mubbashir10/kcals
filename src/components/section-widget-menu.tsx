@@ -1,10 +1,9 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import {
   ArrowDownWideNarrow,
   ArrowUpWideNarrow,
-  Check,
   EyeOff,
   MoreHorizontal,
   RotateCcw,
@@ -22,13 +21,15 @@ import {
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { resetDay } from "@/app/actions/meals";
 import { setWidgetState, setMealSort } from "@/app/actions/widgets";
+import { useSave } from "@/lib/use-save";
 import type { MealSortDir, WidgetId } from "@/lib/widget-order";
 
 /** What "Reset day" would throw away — shown in the confirmation. */
@@ -55,29 +56,25 @@ export function SectionWidgetMenu({
   /** Meals only, and only when the day has something to clear. */
   reset?: ResetDayTarget;
 }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
   // Held outside the dropdown: the menu unmounts its content when it closes,
   // so a dialog rendered inside would vanish with the click that opened it.
   const [resetOpen, setResetOpen] = useState(false);
 
   function hide() {
-    startTransition(async () => {
-      await setWidgetState(widgetId, "hidden");
-    });
+    save(() => setWidgetState(widgetId, "hidden"));
   }
 
   function sortBy(dir: MealSortDir) {
     if (dir === sort) return;
-    startTransition(async () => {
-      await setMealSort(dir);
-    });
+    save(() => setMealSort(dir));
   }
 
   function confirmReset() {
     if (!reset) return;
-    startTransition(async () => {
-      await resetDay(reset.dayKey);
-      setResetOpen(false);
+    save(() => resetDay(reset.dayKey), {
+      success: "Day reset",
+      onSuccess: () => setResetOpen(false),
     });
   }
 
@@ -94,20 +91,22 @@ export function SectionWidgetMenu({
         <DropdownMenuContent align="end" className="w-44 rounded-xl p-1.5">
           {sort != null && (
             <>
-              <DropdownMenuGroup>
+              <DropdownMenuRadioGroup
+                aria-label="Meal order"
+                value={sort}
+                onValueChange={(dir: MealSortDir) => sortBy(dir)}
+              >
                 <SortItem
                   label="Newest first"
                   icon={ArrowDownWideNarrow}
-                  active={sort === "desc"}
-                  onClick={() => sortBy("desc")}
+                  value="desc"
                 />
                 <SortItem
                   label="Oldest first"
                   icon={ArrowUpWideNarrow}
-                  active={sort === "asc"}
-                  onClick={() => sortBy("asc")}
+                  value="asc"
                 />
-              </DropdownMenuGroup>
+              </DropdownMenuRadioGroup>
               <DropdownMenuSeparator />
             </>
           )}
@@ -176,22 +175,20 @@ export function SectionWidgetMenu({
 function SortItem({
   label,
   icon: Icon,
-  active,
-  onClick,
+  value,
 }: {
   label: string;
   icon: LucideIcon;
-  active: boolean;
-  onClick: () => void;
+  value: MealSortDir;
 }) {
   return (
-    <DropdownMenuItem
-      onClick={onClick}
+    <DropdownMenuRadioItem
+      value={value}
+      closeOnClick
       className="cursor-pointer rounded-lg text-sm"
     >
       <Icon className="mr-2 h-3.5 w-3.5 opacity-70" />
       {label}
-      {active && <Check className="ml-auto h-3.5 w-3.5" />}
-    </DropdownMenuItem>
+    </DropdownMenuRadioItem>
   );
 }

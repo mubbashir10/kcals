@@ -1,23 +1,32 @@
 "use client";
 
-import { formatShortDateInTz, parseDayKey } from "@/lib/clock";
+import { formatShortDateInTz, noonOnDayInTz } from "@/lib/clock";
 
 export type CaloriesPoint = {
   dayKey: string; // "YYYY-MM-DD"
   consumed: number;
-  goal: number;
+  /** Null on a day with nothing logged, which wasn't measured against one. */
+  goal: number | null;
 };
 
 type Props = {
+  /** One per calendar day, oldest first, gaps included. */
   points: CaloriesPoint[];
   timezone: string;
 };
 
-// Daily consumed kcal as thin bars; reference line at the (median) goal.
-// Bars over goal are tinted rose, under goal are tinted emerald. Empty days
-// (no food logged) are rendered as a faint tick.
+// The plot's own units. It's stretched to the card's width, so everything that
+// stretching would distort (text, the dash pattern) is kept out of the SVG or
+// marked non-scaling.
+const W = 800;
+const H = 160;
+
+// Daily consumed kcal as thin bars, tinted by whether the day went over its own
+// goal, with the latest goal as the reference line. Days with no food are a
+// faint tick.
 export function CaloriesChart({ points, timezone }: Props) {
-  if (points.length === 0) {
+  const eaten = points.filter((p) => p.consumed > 0);
+  if (eaten.length === 0) {
     return (
       <div className="flex h-48 items-center justify-center rounded-2xl border border-dashed border-border/60 bg-card/40 text-xs text-muted-foreground">
         No calories logged yet
@@ -25,162 +34,94 @@ export function CaloriesChart({ points, timezone }: Props) {
     );
   }
 
-  const sorted = [...points].sort((a, b) => a.dayKey.localeCompare(b.dayKey));
+  const goal = [...points].reverse().find((p) => p.goal != null)?.goal ?? 0;
+  const peak = Math.max(goal, ...points.map((p) => p.consumed));
+  // A little headroom, rounded to a figure worth printing.
+  const yMax = Math.ceil((peak * 1.1) / 100) * 100;
+  const yAt = (kcal: number) => H - (kcal / yMax) * H;
 
-  const W = 800;
-  const H = 220;
-  const padX = 28;
-  const padY = 30;
-  const innerW = W - 2 * padX;
-  const innerH = H - 2 * padY;
-
-  // Y range: 0 → max(consumed, goal) with headroom
-  const maxConsumed = Math.max(...sorted.map((p) => p.consumed));
-  const maxGoal = Math.max(...sorted.map((p) => p.goal));
-  const yMaxRaw = Math.max(maxConsumed, maxGoal);
-  const yMax = Math.ceil((yMaxRaw * 1.15) / 100) * 100 || 100;
-
-  const yAt = (kcal: number) => H - padY - (kcal / yMax) * innerH;
-
-  // Bar geometry — give each day a slot, with a small gap.
-  const slotW = innerW / sorted.length;
+  const slotW = W / points.length;
   const barW = Math.min(Math.max(slotW * 0.6, 2), 16);
 
-  // Goal line — most days share the same goal, so just draw a line per
-  // distinct goal segment. For now we draw a single dashed line at the
-  // first day's goal (simplest), but render each bar's individual goal as
-  // a tiny tick on top so retroactive goal changes show through.
-  const firstGoal = sorted[0].goal;
-
-  const dateFmt = (k: string) => formatShortDateInTz(dayKeyToNoonUtc(k), timezone);
-
-  // Last 3 day labels at bottom — first, middle, last.
-  const labels = [
-    sorted[0],
-    sorted[Math.floor(sorted.length / 2)],
-    sorted[sorted.length - 1],
-  ];
+  const dateFmt = (k: string) => formatShortDateInTz(noonOnDayInTz(timezone, k), timezone);
+  const first = dateFmt(points[0].dayKey);
+  const last = dateFmt(points[points.length - 1].dayKey);
+  const average = Math.round(eaten.reduce((sum, p) => sum + p.consumed, 0) / eaten.length);
+  const over = eaten.filter(isOverGoal).length;
 
   return (
     <div className="rounded-2xl border border-border/60 bg-card p-4 shadow-card">
-      <div className="mb-3 flex items-center justify-between text-xs font-medium text-muted-foreground">
-        <span>{dateFmt(sorted[0].dayKey)}</span>
+      <div className="mb-3 flex items-center justify-between text-xs font-medium tabular-nums text-muted-foreground">
         <span>
-          {sorted.length} {sorted.length === 1 ? "day" : "days"}
+          {eaten.length} {eaten.length === 1 ? "day" : "days"} logged
         </span>
-        <span>{dateFmt(sorted[sorted.length - 1].dayKey)}</span>
+        {goal > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span aria-hidden className="w-4 border-t border-dashed border-current" />
+            goal {goal.toLocaleString()}
+          </span>
+        )}
       </div>
 
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        preserveAspectRatio="none"
-        className="h-48 w-full"
-      >
-        {/* y-axis labels */}
-        <text
-          x={4}
-          y={padY}
-          fontSize="10"
-          opacity="0.5"
-          className="fill-muted-foreground"
-        >
+      <div className="relative">
+        <span className="absolute left-0 top-0 text-[10px] tabular-nums text-muted-foreground">
           {yMax.toLocaleString()}
-        </text>
-        <text
-          x={4}
-          y={H - padY + 14}
-          fontSize="10"
-          opacity="0.5"
-          className="fill-muted-foreground"
+        </span>
+        <svg
+          role="img"
+          aria-label={`Calories eaten per day, ${first} to ${last}: ${eaten.length} days logged, averaging ${average.toLocaleString()} kcal, ${over} over goal`}
+          viewBox={`0 0 ${W} ${H}`}
+          preserveAspectRatio="none"
+          className="h-40 w-full"
         >
-          0
-        </text>
+          {goal > 0 && (
+            <line
+              x1={0}
+              x2={W}
+              y1={yAt(goal)}
+              y2={yAt(goal)}
+              stroke="currentColor"
+              strokeWidth="1"
+              strokeDasharray="3 4"
+              vectorEffect="non-scaling-stroke"
+              className="text-muted-foreground"
+            />
+          )}
 
-        {/* Goal reference line (dashed) */}
-        <line
-          x1={padX}
-          x2={W - padX}
-          y1={yAt(firstGoal)}
-          y2={yAt(firstGoal)}
-          stroke="currentColor"
-          strokeWidth="1"
-          strokeDasharray="3 4"
-          className="text-muted-foreground/40"
-        />
-        <text
-          x={W - padX}
-          y={yAt(firstGoal) - 4}
-          fontSize="10"
-          textAnchor="end"
-          className="fill-muted-foreground"
-          opacity="0.7"
-        >
-          goal {firstGoal.toLocaleString()}
-        </text>
-
-        {/* Bars */}
-        {sorted.map((p, i) => {
-          const cx = padX + slotW * (i + 0.5);
-          const x = cx - barW / 2;
-          const y = yAt(p.consumed);
-          const h = Math.max(H - padY - y, 0);
-          const overGoal = p.goal > 0 && p.consumed > p.goal;
-          const empty = p.consumed <= 0;
-          if (empty) {
+          {points.map((p, i) => {
+            const empty = p.consumed <= 0;
+            const y = empty ? H - 2 : yAt(p.consumed);
             return (
-              <line
+              <rect
                 key={p.dayKey}
-                x1={cx}
-                x2={cx}
-                y1={H - padY - 2}
-                y2={H - padY}
-                stroke="currentColor"
-                className="text-muted-foreground/30"
-                strokeWidth="1.5"
+                x={slotW * (i + 0.5) - barW / 2}
+                y={y}
+                width={barW}
+                height={H - y}
+                className={
+                  empty
+                    ? "fill-muted-foreground/30"
+                    : isOverGoal(p)
+                      ? "fill-[var(--destructive)]"
+                      : "fill-[var(--primary)]"
+                }
               />
             );
-          }
-          return (
-            <rect
-              key={p.dayKey}
-              x={x}
-              y={y}
-              width={barW}
-              height={h}
-              rx={Math.min(barW / 2, 2)}
-              className={
-                overGoal
-                  ? "fill-[var(--destructive)]"
-                  : "fill-[var(--primary)]"
-              }
-            />
-          );
-        })}
+          })}
+        </svg>
+      </div>
 
-        {/* X-axis date labels */}
-        {labels.map((p, i) => {
-          const cx = padX + slotW * (sorted.indexOf(p) + 0.5);
-          return (
-            <text
-              key={`${p.dayKey}-label-${i}`}
-              x={cx}
-              y={H - 6}
-              fontSize="10"
-              textAnchor="middle"
-              className="fill-muted-foreground"
-              opacity="0.6"
-            >
-              {dateFmt(p.dayKey)}
-            </text>
-          );
-        })}
-      </svg>
+      <div className="mt-2 flex justify-between text-[10px] tabular-nums text-muted-foreground">
+        <span>{first}</span>
+        {points.length > 2 && (
+          <span>{dateFmt(points[Math.floor(points.length / 2)].dayKey)}</span>
+        )}
+        {points.length > 1 && <span>{last}</span>}
+      </div>
     </div>
   );
 }
 
-// "2026-05-26" → Date at noon UTC (avoids tz edge cases for *labels only*).
-function dayKeyToNoonUtc(key: string): Date {
-  const { year, month, day } = parseDayKey(key);
-  return new Date(Date.UTC(year, month - 1, day, 12));
+function isOverGoal(p: CaloriesPoint): boolean {
+  return p.goal != null && p.goal > 0 && p.consumed > p.goal;
 }

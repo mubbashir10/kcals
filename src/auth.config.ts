@@ -1,8 +1,8 @@
 import type { NextAuthConfig } from "next-auth";
 import Google from "next-auth/providers/google";
 
-// Edge-safe config — no Prisma adapter here so it can be imported by
-// middleware (which runs on the Edge runtime). The full config in
+// Config without the Prisma adapter, so src/proxy.ts can check a session on
+// every request without loading the database client. The full config in
 // src/auth.ts extends this with the Prisma adapter for use in route
 // handlers and server components.
 export default {

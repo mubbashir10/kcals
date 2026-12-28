@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { ArrowLeft } from "lucide-react";
 
@@ -18,9 +19,12 @@ import { WeekStartSettings } from "@/components/week-start-settings";
 import { WidgetsSettings } from "@/components/widgets-settings";
 import { DefaultMealsSettings } from "@/components/default-meals-settings";
 import { HealthConnectSettings } from "@/components/health-connect-settings";
+import { ShareWeightSettings } from "@/components/share-weight-settings";
 import { FoodMemorySettings } from "@/components/food-memory-settings";
 import { VersionBadge } from "@/components/version-badge";
 import { listDefaultMeals } from "@/app/actions/default-meals";
+
+export const metadata: Metadata = { title: "Settings" };
 
 export const dynamic = "force-dynamic";
 
@@ -67,7 +71,7 @@ export default async function SettingsPage() {
         <div className="mb-8">
           <h1 className="font-heading text-3xl font-semibold tracking-tight">Settings</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Customize your home dashboard.
+            How kcals looks, syncs and shares.
           </p>
         </div>
 
@@ -82,6 +86,7 @@ export default async function SettingsPage() {
           </Card>
           <DefaultMealsSettings initial={defaultMeals} />
           <HealthConnectSettings enabled={profile.healthSync} />
+          <ShareWeightSettings initial={profile.shareWeight} />
           <FoodMemorySettings
             foods={memories.map((m) => ({
               id: m.id,

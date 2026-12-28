@@ -14,8 +14,10 @@ const HOLD_MS = 450; // matches the platforms' own press-and-hold feel
 const MOVE_SLOP_PX = 10; // past this the finger is scrolling, not holding
 
 /** Buttons and links inside the pressed element own their own gestures. */
-function onOwnControl(target: EventTarget | null): boolean {
-  return target instanceof Element && !!target.closest("a, button, input");
+function onInnerControl(e: React.PointerEvent): boolean {
+  if (!(e.target instanceof Element)) return false;
+  const control = e.target.closest("a, button, input");
+  return control !== null && control !== e.currentTarget;
 }
 
 export function useLongPress(
@@ -44,7 +46,11 @@ export function useLongPress(
       // never produces its click, and the next tap must not eat the suppression.
       fired.current = false;
       cancel();
-      if (!enabled || e.pointerType === "mouse" || onOwnControl(e.target)) return;
+      if (!enabled || e.pointerType === "mouse" || onInnerControl(e)) return;
+      // A menu opened from inside the element renders elsewhere in the DOM, but
+      // React still bubbles its events here. Holding one of its items isn't
+      // holding the row.
+      if (!e.currentTarget.contains(e.target as Node)) return;
       start.current = { x: e.clientX, y: e.clientY };
       timer.current = window.setTimeout(() => {
         timer.current = null;

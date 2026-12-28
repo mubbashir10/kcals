@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import {
   Activity,
   ArrowLeftRight,
@@ -14,6 +14,7 @@ import { AppLink } from "@/components/app-link";
 import { CalorieRing, type CalorieDisplayMode } from "@/components/calorie-ring";
 import { EqDayBalance } from "@/components/energy-equation";
 import { setCalorieDisplay } from "@/app/actions/widgets";
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import type { GoalType } from "@/lib/goal";
 import type { MacroGrams } from "@/lib/nutrition";
@@ -25,19 +26,19 @@ const GOAL_CHIP: Record<
   loss: {
     label: "Lose",
     icon: TrendingDown,
-    accent: "text-rose-500",
+    accent: "text-rose-700 dark:text-rose-400",
     bg: "bg-rose-500/10",
   },
   maintain: {
     label: "Maintain",
     icon: Minus,
-    accent: "text-sky-500",
+    accent: "text-sky-700 dark:text-sky-400",
     bg: "bg-sky-500/10",
   },
   gain: {
     label: "Gain",
     icon: TrendingUp,
-    accent: "text-emerald-500",
+    accent: "text-emerald-700 dark:text-emerald-400",
     bg: "bg-emerald-500/10",
   },
   track: {
@@ -75,16 +76,14 @@ export function CalorieRingBlock({
   macros: MacroGrams;
 }) {
   const [mode, setMode] = useState<CalorieDisplayMode>(initialMode);
-  const [, startTransition] = useTransition();
+  const [, save] = useSave();
 
   function toggle() {
     const next: CalorieDisplayMode =
       mode === "remaining" ? "consumed" : "remaining";
     // Optimistic update — feels instant
     setMode(next);
-    startTransition(async () => {
-      await setCalorieDisplay(next);
-    });
+    save(() => setCalorieDisplay(next), { onError: () => setMode(mode) });
   }
 
   return (
@@ -93,15 +92,13 @@ export function CalorieRingBlock({
         <button
           type="button"
           onClick={toggle}
-          aria-label={
-            mode === "remaining"
-              ? "Switch to showing consumed"
-              : "Switch to showing remaining"
-          }
           className="inline-flex h-7 items-center gap-1.5 rounded-full bg-muted/50 px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         >
           <ArrowLeftRight className="h-3 w-3" />
           {mode === "remaining" ? "Remaining" : "Consumed"}
+          <span className="sr-only">
+            , switch to {mode === "remaining" ? "consumed" : "remaining"}
+          </span>
         </button>
 
         <GoalChip type={goalType} offset={kcalOffset} />
@@ -110,7 +107,7 @@ export function CalorieRingBlock({
       {/* The ring opens the calorie history. */}
       <AppLink
         href="/calories"
-        aria-label="View calorie history"
+        aria-label={`${ringLabel(consumed, goal, mode)}. View calorie history`}
         className="mt-4 flex items-center justify-center rounded-2xl outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
       >
         <CalorieRing
@@ -135,6 +132,16 @@ export function CalorieRingBlock({
       )}
     </div>
   );
+}
+
+// The link's label replaces the ring inside it, so it has to carry the number.
+function ringLabel(consumed: number, goal: number, mode: CalorieDisplayMode) {
+  const left = Math.round(goal) - Math.round(consumed);
+  const kcal = (n: number) => `${Math.abs(n).toLocaleString()} kcal`;
+  if (mode === "consumed") {
+    return `${kcal(Math.round(consumed))} eaten of ${kcal(Math.round(goal))}`;
+  }
+  return left < 0 ? `${kcal(left)} over your goal` : `${kcal(left)} remaining`;
 }
 
 function GoalChip({ type, offset }: { type: GoalType; offset: number }) {

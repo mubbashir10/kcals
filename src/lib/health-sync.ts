@@ -10,8 +10,7 @@
 
 import { db } from "@/lib/db";
 import { activityLogFields } from "@/lib/activity-log";
-import { shiftDayKey } from "@/lib/calendar-build";
-import { dayKeyInTz, isDayKey } from "@/lib/clock";
+import { dayKeyInTz, isDayKey, shiftDayKey } from "@/lib/clock";
 import { revalidateDiary } from "@/lib/revalidate";
 
 export type HealthDay = {
@@ -180,8 +179,9 @@ export async function syncHealthDays(
 
   const existing = await db.activityLog.findMany({
     where: { userId, dayKey: { in: [...byDay.keys()] } },
-    select: { dayKey: true, manual: true },
+    select: { dayKey: true, manual: true, bmrKcal: true },
   });
+  const storedBmr = new Map(existing.map((row) => [row.dayKey, row.bmrKcal]));
   for (const row of existing) {
     if (row.manual && byDay.delete(row.dayKey)) skipped.add(row.dayKey);
   }
@@ -189,33 +189,51 @@ export async function syncHealthDays(
     return { enabled: true, synced: [], skipped: [...skipped] };
   }
 
-  await db.$transaction(
-    [...byDay].map(([dayKey, day]) => {
+  const writes = await db.$transaction(
+    [...byDay].flatMap(([dayKey, day]) => {
       // A band reporting no active energy at all isn't saying the day was
       // motionless — it's saying it has nothing to offer. Leave the field empty
       // so the steps it *did* report drive the estimate instead of a zero
       // total overriding them.
       const total = (day.activeKcal ?? 0) > 0 ? day.activeKcal : null;
-      const fields = activityLogFields(profile, {
-        steps: day.steps,
-        activeKcal: total,
-        // Workout minutes are kept only alongside a total, and dropped without
-        // one. Health Connect holds a 30-minute run twice — as a session and
-        // as the steps it took — so on the estimate path the minutes and the
-        // steps would each bill for the same run. With a total, the total wins
-        // outright and the minutes are simply what the day shows.
-        liftingMin: total != null ? day.liftingMin : null,
-        cardioMin: total != null ? day.cardioMin : null,
-      });
+      const fields = activityLogFields(
+        profile,
+        {
+          steps: day.steps,
+          activeKcal: total,
+          // Workout minutes are kept only alongside a total, and dropped without
+          // one. Health Connect holds a 30-minute run twice — as a session and
+          // as the steps it took — so on the estimate path the minutes and the
+          // steps would each bill for the same run. With a total, the total wins
+          // outright and the minutes are simply what the day shows.
+          liftingMin: total != null ? day.liftingMin : null,
+          cardioMin: total != null ? day.cardioMin : null,
+        },
+        dayKey < todayKey ? storedBmr.get(dayKey) : null
+      );
       const source = day.source?.trim().slice(0, MAX_SOURCE_LEN) || null;
-      return db.activityLog.upsert({
-        where: { userId_dayKey: { userId, dayKey } },
-        create: { userId, dayKey, manual: false, source, ...fields },
-        update: { manual: false, source, ...fields },
-      });
+      // Not an upsert: `manual: false` has to hold at the moment of the write,
+      // or a day saved by hand since the read above would be overwritten.
+      return [
+        db.activityLog.updateMany({
+          where: { userId, dayKey, manual: false },
+          data: { source, ...fields },
+        }),
+        db.activityLog.createMany({
+          data: [{ userId, dayKey, manual: false, source, ...fields }],
+          skipDuplicates: true,
+        }),
+      ];
     })
   );
   revalidateDiary();
 
-  return { enabled: true, synced: [...byDay.keys()], skipped: [...skipped] };
+  // Two results per day, in order; neither touching a row means it had just
+  // become a hand entry.
+  const synced: string[] = [];
+  [...byDay.keys()].forEach((dayKey, i) => {
+    if (writes[2 * i].count + writes[2 * i + 1].count > 0) synced.push(dayKey);
+    else skipped.add(dayKey);
+  });
+  return { enabled: true, synced, skipped: [...skipped] };
 }

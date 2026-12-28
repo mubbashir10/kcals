@@ -102,6 +102,31 @@ export const ACTIVITY_BURN_SELECT = {
   tdeeKcal: true,
 } as const;
 
+/** A day's own inputs — what `dayHasOwnActivity` and a fresh snapshot read. */
+export const ACTIVITY_INPUT_SELECT = {
+  steps: true,
+  liftingMin: true,
+  cardioMin: true,
+  activeKcal: true,
+} as const;
+
+/**
+ * The burn to read a day by. A past day keeps what was stored with it. Today is
+ * rebuilt from the current profile: its row is only as fresh as the last time
+ * the dashboard wrote it, so reading it back would show yesterday's settings
+ * until someone opened the home page.
+ */
+export function dayBurnColumns(
+  profile: SnapshotProfile,
+  row: (DayActivityInput & { bmrKcal: number | null; tdeeKcal: number | null }) | null,
+  isToday: boolean
+): DailySnapshotColumns {
+  if (!isToday && row?.bmrKcal != null && row.tdeeKcal != null) {
+    return { bmrKcal: row.bmrKcal, tdeeKcal: row.tdeeKcal };
+  }
+  return buildDailySnapshot(profile, row).columns;
+}
+
 /**
  * Build the snapshot we'd write to ActivityLog right now.
  *

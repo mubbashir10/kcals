@@ -1,7 +1,8 @@
 "use client";
 
-import type { Nutrients } from "@/lib/nutrition";
 import { useEffect, useRef, useState } from "react";
+
+import type { Nutrients } from "@/lib/nutrition";
 
 // The shape /api/foods/search returns. Recipe rows carry an extra
 // `recipeId`; community-contributed rows carry `createdAtIso`. The AI
@@ -39,12 +40,30 @@ export type UseFoodSearchState = {
   query: string;
   setQuery: (next: string) => void;
   results: SearchFood[];
+  /** The databases are being searched. False again before the AI starts. */
   loading: boolean;
   error: string | null;
   /** Set by the AI fallback when conventional search returns empty. */
   aiResult: SearchFood | null;
   aiLoading: boolean;
+  /** Why the AI fallback gave nothing, when it failed rather than found
+   *  nothing — a daily limit, or no connection. */
+  aiError: string | null;
 };
+
+/** One line on where the search stands, for a screen-reader status region.
+ *  Errors are left out: they're shown with role="alert". */
+export function foodSearchStatus(s: UseFoodSearchState): string {
+  if (s.query.trim().length < 2) return "";
+  if (s.loading) return "Searching";
+  if (s.error) return "";
+  if (s.results.length > 0) {
+    return `${s.results.length} ${s.results.length === 1 ? "result" : "results"}`;
+  }
+  if (s.aiLoading) return "Not in our databases. Asking AI";
+  if (s.aiResult) return "Found one AI estimate";
+  return s.aiError ? "" : "No matches";
+}
 
 /**
  * Debounced food search with a second-stage AI fallback. The `setQuery`
@@ -62,16 +81,19 @@ export function useFoodSearch(
   const [error, setError] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<SearchFood | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   const reqId = useRef(0);
-  const aiReqId = useRef(0);
 
   function setQuery(next: string) {
+    // Same text means no new fetch, so nothing would clear `loading` again.
+    if (next === query) return;
     setQueryState(next);
     setResults([]);
     setError(null);
     setAiResult(null);
     setAiLoading(false);
+    setAiError(null);
     setLoading(next.trim().length >= 2);
   }
 
@@ -83,52 +105,52 @@ export function useFoodSearch(
     // AbortController cancels both the debounced fetch and the AI
     // follow-up when the query changes or the component unmounts.
     const controller = new AbortController();
+    // Checked after every await: an answer to an older query is dropped.
+    const current = () => myId === reqId.current && !controller.signal.aborted;
+
+    /** The AI fallback, once the databases have come back empty. */
+    async function askAi() {
+      setAiLoading(true);
+      try {
+        const res = await fetch(
+          `/api/foods/search/ai?q=${encodeURIComponent(q)}`,
+          { signal: controller.signal }
+        );
+        const json: { food?: SearchFood | null; error?: string } =
+          await res.json();
+        if (!current()) return;
+        if (res.ok) setAiResult(json.food ?? null);
+        else setAiError(json.error ?? "The AI search failed. Try again.");
+      } catch {
+        if (current()) setAiError("The AI search failed. Try again.");
+      } finally {
+        if (current()) setAiLoading(false);
+      }
+    }
+
     const t = setTimeout(async () => {
+      let foods: SearchFood[] = [];
+      let failure: string | null = null;
       try {
         const res = await fetch(
           `/api/foods/search?q=${encodeURIComponent(q)}`,
           { signal: controller.signal }
         );
-        const json = await res.json();
-        if (myId !== reqId.current) return;
-        if (!res.ok) {
-          setError(json.error ?? "Search failed");
-          setResults([]);
-          return;
-        }
-        let foods: SearchFood[] = json.foods ?? [];
-        if (excludeRecipeId != null) {
-          foods = foods.filter((f) => f.recipeId !== excludeRecipeId);
-        }
-        setResults(foods);
-
-        if (foods.length > 0) return;
-
-        // Empty — fire the AI fallback.
-        setAiLoading(true);
-        const aiMy = ++aiReqId.current;
-        try {
-          const aiRes = await fetch(
-            `/api/foods/search/ai?q=${encodeURIComponent(q)}`,
-            { signal: controller.signal }
-          );
-          const aiJson = await aiRes.json();
-          if (aiMy !== aiReqId.current) return;
-          setAiResult(aiRes.ok ? aiJson.food ?? null : null);
-        } catch (err) {
-          if ((err as Error)?.name === "AbortError") return;
-          if (aiMy === aiReqId.current) setAiResult(null);
-        } finally {
-          if (aiMy === aiReqId.current) setAiLoading(false);
-        }
-      } catch (err) {
-        if ((err as Error)?.name === "AbortError") return;
-        if (myId !== reqId.current) return;
-        setError("Couldn't reach the server");
-        setResults([]);
-      } finally {
-        if (myId === reqId.current) setLoading(false);
+        const json: { foods?: SearchFood[]; error?: string } =
+          await res.json();
+        if (res.ok) foods = json.foods ?? [];
+        else failure = json.error ?? "Search failed. Try again.";
+      } catch {
+        failure = "Couldn't reach the server. Check your connection.";
       }
+      if (!current()) return;
+      if (excludeRecipeId != null) {
+        foods = foods.filter((f) => f.recipeId !== excludeRecipeId);
+      }
+      setResults(foods);
+      setError(failure);
+      setLoading(false);
+      if (!failure && foods.length === 0) await askAi();
     }, 300);
 
     return () => {
@@ -137,5 +159,14 @@ export function useFoodSearch(
     };
   }, [query, excludeRecipeId]);
 
-  return { query, setQuery, results, loading, error, aiResult, aiLoading };
+  return {
+    query,
+    setQuery,
+    results,
+    loading,
+    error,
+    aiResult,
+    aiLoading,
+    aiError,
+  };
 }

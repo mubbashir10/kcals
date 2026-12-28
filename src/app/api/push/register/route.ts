@@ -14,19 +14,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
-  let body: { token?: unknown; platform?: unknown };
+  // `null` and primitives parse fine as JSON, hence the optional reads below.
+  let body: { token?: unknown; platform?: unknown } | null;
   try {
     body = await req.json();
   } catch {
     return NextResponse.json({ error: "bad request" }, { status: 400 });
   }
 
-  const token = typeof body.token === "string" ? body.token.trim() : "";
-  if (!token) {
+  const token = typeof body?.token === "string" ? body.token.trim() : "";
+  // FCM tokens run to a few hundred characters.
+  if (!token || token.length > 4096) {
     return NextResponse.json({ error: "missing token" }, { status: 400 });
   }
   const platform =
-    typeof body.platform === "string" ? body.platform : "android";
+    typeof body?.platform === "string" ? body.platform.slice(0, 32) : "android";
 
   await db.pushToken.upsert({
     where: { token },

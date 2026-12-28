@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useState } from "react";
 import { Download, FileText, MoreHorizontal, Upload } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -19,6 +19,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useSave } from "@/lib/use-save";
 import { parseCaloriesCsv, type CaloriesCsvRow } from "@/lib/calories-csv";
 import {
   importCalorieDays,
@@ -79,19 +80,18 @@ export function CaloriesImportExport() {
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <CaloriesImportDialog open={importOpen} onOpenChange={setImportOpen} />
+      <Dialog open={importOpen} onOpenChange={setImportOpen}>
+        <DialogContent className="rounded-2xl sm:max-w-md">
+          <CaloriesImportForm />
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
 
-function CaloriesImportDialog({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const inputRef = useRef<HTMLInputElement>(null);
+// Rendered inside the dialog's popup, which only exists while it's open, so
+// every import starts from an empty form.
+function CaloriesImportForm() {
   const [filename, setFilename] = useState<string | null>(null);
   const [rows, setRows] = useState<CaloriesCsvRow[]>([]);
   // Lines the parser dropped (bad date, non-positive kcal). Combined with the
@@ -99,31 +99,17 @@ function CaloriesImportDialog({
   const [parseInvalid, setParseInvalid] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
-  const [previewing, startPreview] = useTransition();
-  const [pending, startImport] = useTransition();
+  const [previewing, check] = useSave();
+  const [pending, save] = useSave();
   const [result, setResult] = useState<{
     imported: number;
     skipped: number;
   } | null>(null);
 
-  function reset() {
-    setFilename(null);
-    setRows([]);
-    setParseInvalid(0);
-    setError(null);
-    setPreview(null);
-    setResult(null);
-    if (inputRef.current) inputRef.current.value = "";
-  }
-
-  function onOpen(next: boolean) {
-    if (next) reset();
-    onOpenChange(next);
-  }
-
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = ""; // so picking the same file again still fires
     setFilename(file.name);
     setResult(null);
     setPreview(null);
@@ -156,24 +142,29 @@ function CaloriesImportDialog({
       setPreview({ importable: 0, existing: 0, invalid: 0, existingDays: [] });
       return;
     }
-    startPreview(async () => {
-      setPreview(await previewCalorieImport(parsedRows));
-    });
+    check(
+      async () => {
+        setPreview(await previewCalorieImport(parsedRows));
+      },
+      { error: "Couldn't check the file. Choose it again to retry." }
+    );
   }
 
   function onImport() {
     if (rows.length === 0) return;
-    startImport(async () => {
-      setResult(await importCalorieDays(rows));
-    });
+    save(
+      async () => {
+        setResult(await importCalorieDays(rows));
+      },
+      { error: "Couldn't import. Check your connection and try again." }
+    );
   }
 
   const invalidTotal = (preview?.invalid ?? 0) + parseInvalid;
   const canImport = (preview?.importable ?? 0) > 0;
 
   return (
-    <Dialog open={open} onOpenChange={onOpen}>
-      <DialogContent className="rounded-2xl sm:max-w-md">
+    <>
         <DialogTitle className="text-base font-semibold">
           Import calories CSV
         </DialogTitle>
@@ -188,22 +179,21 @@ function CaloriesImportDialog({
             <>
               <label
                 htmlFor="calories-csv"
-                className="flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-card/40 px-4 py-8 text-center transition-colors hover:border-foreground/30 hover:bg-accent/40"
+                className="relative flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border bg-card/40 px-4 py-8 text-center transition-colors hover:border-foreground/30 hover:bg-accent/40 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50"
               >
                 <Upload className="h-5 w-5 text-muted-foreground" />
                 <span className="text-sm font-medium">
                   {filename ? filename : "Choose a .csv file"}
                 </span>
-                <span className="text-[11px] text-muted-foreground/70">
+                <span className="text-[11px] text-muted-foreground">
                   Get the format right with the template above.
                 </span>
                 <input
-                  ref={inputRef}
                   id="calories-csv"
                   type="file"
                   accept=".csv,text/csv"
                   onChange={onFile}
-                  className="hidden"
+                  className="sr-only"
                 />
               </label>
 
@@ -234,7 +224,7 @@ function CaloriesImportDialog({
                       </span>{" "}
                       skipped — already have entries
                       {preview.existingDays.length > 0 && (
-                        <span className="text-muted-foreground/70">
+                        <span className="text-muted-foreground">
                           {" "}
                           ({preview.existingDays.join(", ")}
                           {preview.existing > preview.existingDays.length
@@ -259,7 +249,10 @@ function CaloriesImportDialog({
           )}
 
           {result && (
-            <div className="rounded-lg bg-accent px-3 py-2 text-xs text-accent-foreground">
+            <div
+              role="status"
+              className="rounded-lg bg-accent px-3 py-2 text-xs text-accent-foreground"
+            >
               Imported {result.imported}{" "}
               {result.imported === 1 ? "day" : "days"}
               {result.skipped > 0 && ` · ${result.skipped} skipped`}.
@@ -285,7 +278,6 @@ function CaloriesImportDialog({
             )}
           </div>
         </div>
-      </DialogContent>
-    </Dialog>
+    </>
   );
 }

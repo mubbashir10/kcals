@@ -3,7 +3,7 @@ import { ChevronRight, Infinity as InfinityIcon } from "lucide-react";
 import { AppLink } from "@/components/app-link";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import { dayKeyToNoonUtc, formatRelativeDateInTz } from "@/lib/clock";
+import { formatRelativeDateInTz, noonOnDayInTz } from "@/lib/clock";
 import type { MacroGoal, MacroGoals } from "@/lib/macros";
 import { metricColor } from "@/lib/metric-colors";
 
@@ -57,12 +57,13 @@ function CaloriesHistoryRow({
   const overGoal = delta > 0;
   const empty = consumed === 0;
 
-  const dateStr = formatRelativeDateInTz(dayKeyToNoonUtc(entry.dayKey), timezone);
+  const dateStr = formatRelativeDateInTz(noonOnDayInTz(timezone, entry.dayKey), timezone);
 
   return (
     <li>
       <AppLink
         href={`/day/${entry.dayKey}`}
+        prefetch={false} // one per listed day
         className="group flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-accent/40"
       >
         <div className="min-w-0 flex-1">
@@ -146,9 +147,9 @@ function Macro({
       <span className="font-medium">{label}</span>
       <span className="font-semibold text-foreground/80">{value}</span>
       {tracked ? (
-        <span className="text-muted-foreground/60">/{goal.g}</span>
+        <span className="text-muted-foreground">/{goal.g}</span>
       ) : (
-        <span className="inline-flex items-center text-muted-foreground/50">
+        <span className="inline-flex items-center text-muted-foreground">
           /<InfinityIcon className="ml-0.5 h-2.5 w-2.5" aria-label="not tracked" />
         </span>
       )}

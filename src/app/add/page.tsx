@@ -1,20 +1,22 @@
+import type { Metadata } from "next";
+
 import { db } from "@/lib/db";
 import { requireProfile } from "@/lib/session";
 import { AddFoodClient, type MealOption } from "./add-food-client";
 import type { SearchFood } from "@/lib/use-food-search";
-import { visibleRecipeResult } from "@/lib/food-search";
+import { customFoodToResult, visibleRecipeResult } from "@/lib/food-search";
+import { joinableMealWindow } from "@/lib/meal-target";
 import {
   autoMealNameInTz,
   dayKeyInTz,
+  dayRange,
+  isDayKey,
   isHhmm,
-  startOfDayForDayKey,
-  startOfDayInTz,
 } from "@/lib/clock";
 
-export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Add food" };
 
-const MEAL_JOIN_WINDOW_MS = 2 * 60 * 60 * 1000;
-const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+export const dynamic = "force-dynamic";
 
 // Build the preselected food for an "Add to meal" deep-link (?recipeId= or
 // ?customFoodId=), so the portion sheet opens straight away. Returns null
@@ -29,29 +31,9 @@ async function loadPreselected(
   if (recipeId != null) return visibleRecipeResult(userId, recipeId);
   if (customFoodId != null) {
     const c = await db.customFood.findUnique({ where: { id: customFoodId } });
-    if (!c) return null;
-    return {
-      fdcId: -c.id,
-      name: c.name,
-      brand: c.brand,
-      dataType: c.source === "AI" ? "AI" : "Custom",
-      per100g: {
-        kcal: c.kcal,
-        proteinG: c.proteinG ?? 0,
-        carbsG: c.carbsG ?? 0,
-        fatG: c.fatG ?? 0,
-      },
-      servingSizeG: c.servingSizeG,
-      servingLabel: c.servingLabel,
-    };
+    return c && customFoodToResult(c, userId);
   }
   return null;
-}
-
-// UTC window [start, end) covering `dayKey`'s calendar day in `tz`.
-function dayWindow(tz: string, dayKey: string): { start: Date; end: Date } {
-  const start = startOfDayForDayKey(tz, dayKey);
-  return { start, end: new Date(start.getTime() + 24 * 60 * 60 * 1000) };
 }
 
 export default async function AddPage({
@@ -74,11 +56,6 @@ export default async function AddPage({
   const requestedMealId = sp.meal ? parseInt(sp.meal, 10) : null;
   const recipeId = sp.recipeId ? parseInt(sp.recipeId, 10) : null;
   const customFoodId = sp.customFoodId ? parseInt(sp.customFoodId, 10) : null;
-  const preselected = await loadPreselected(
-    userId,
-    Number.isFinite(recipeId) ? recipeId : null,
-    Number.isFinite(customFoodId) ? customFoodId : null
-  );
 
   // Default-meal placeholder deep-link: pre-target a new meal at its time.
   const initialNewMeal =
@@ -86,27 +63,26 @@ export default async function AddPage({
       ? { name: sp.newMeal.trim().slice(0, 60), time: sp.time }
       : null;
 
-  // Which day are we adding to? A valid `?day=` that isn't today scopes the
-  // whole flow to that past day; otherwise we're logging for today.
+  // Which day are we adding to? A `?day=` in the past scopes the whole flow to
+  // it; anything else (a future or impossible date) means today.
   const todayKey = dayKeyInTz(tz, now);
   const dayParam =
-    sp.day && DAY_KEY_RE.test(sp.day) && sp.day !== todayKey ? sp.day : null;
+    sp.day && isDayKey(sp.day) && sp.day < todayKey ? sp.day : null;
 
-  const window = dayParam
-    ? dayWindow(tz, dayParam)
-    : { start: startOfDayInTz(tz, now), end: null as Date | null };
+  const { start, end } = dayRange(tz, dayParam ?? todayKey);
 
-  const meals = await db.meal.findMany({
-    where: {
+  const [preselected, meals] = await Promise.all([
+    loadPreselected(
       userId,
-      loggedAt: {
-        gte: window.start,
-        ...(window.end ? { lt: window.end } : {}),
-      },
-    },
-    orderBy: { loggedAt: "desc" },
-    include: { foods: { select: { kcal: true } } },
-  });
+      Number.isFinite(recipeId) ? recipeId : null,
+      Number.isFinite(customFoodId) ? customFoodId : null
+    ),
+    db.meal.findMany({
+      where: { userId, loggedAt: { gte: start, lt: end } },
+      orderBy: { loggedAt: "desc" },
+      include: { foods: { select: { kcal: true } } },
+    }),
+  ]);
 
   // Pick the default target:
   //   1. ?meal=<id> if it exists in the day's meals
@@ -114,12 +90,14 @@ export default async function AddPage({
   //   3. otherwise null (creates a new meal)
   const requestedExists =
     requestedMealId != null && meals.some((m) => m.id === requestedMealId);
-  const cutoff = new Date(now.getTime() - MEAL_JOIN_WINDOW_MS);
+  const joinable = joinableMealWindow(tz, todayKey, now);
   const autoTargetId = requestedExists
     ? requestedMealId
     : dayParam
     ? null
-    : meals.find((m) => new Date(m.loggedAt) >= cutoff)?.id ?? null;
+    : meals.find(
+        (m) => m.loggedAt >= joinable.gte && m.loggedAt <= joinable.lte
+      )?.id ?? null;
 
   const mealOptions: MealOption[] = meals.map((m) => ({
     id: m.id,

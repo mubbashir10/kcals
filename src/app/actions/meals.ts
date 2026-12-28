@@ -4,16 +4,21 @@ import { db } from "@/lib/db";
 import {
   autoMealNameInTz,
   dayKeyInTz,
+  dayRange,
   instantOnDayInTz,
   instantWithinDayInTz,
   isDayKey,
-  isFutureDayKey,
-  startOfDayForDayKey,
+  isHhmm,
   timeInputValueInTz,
 } from "@/lib/clock";
 import { getProfileTimezone } from "@/lib/clock.server";
 import { placeholderMealsForDay } from "@/lib/default-meals";
-import { resolveMealOnDay } from "@/lib/meal-target";
+import {
+  assertLoggableDay,
+  cleanMealName,
+  lockForUser,
+  resolveMealOnDay,
+} from "@/lib/meal-target";
 import { requireUserId } from "@/lib/session";
 import { revalidateDiary } from "@/lib/revalidate";
 
@@ -21,30 +26,53 @@ function revalidateMeals() {
   revalidateDiary("/diary");
 }
 
+// The same request twice within this long is a double tap, or a retry of one
+// whose answer got lost — not a second meal.
+const REPEAT_WINDOW_MS = 10_000;
+
 export async function createMeal(name?: string, dayKey?: string | null) {
   const userId = await requireUserId();
-  const trimmed = (name ?? "").trim();
+  const typed = cleanMealName(name);
 
   let tz: string | undefined;
   let loggedAt: Date | undefined;
   if (dayKey) {
     tz = await getProfileTimezone(userId);
-    if (isFutureDayKey(tz, dayKey)) throw new Error("Cannot log a future date");
+    assertLoggableDay(tz, dayKey);
     loggedAt = instantWithinDayInTz(tz, dayKey);
   }
 
-  let resolved = trimmed;
+  let resolved = typed;
   if (resolved.length === 0) {
     tz ??= await getProfileTimezone(userId);
     resolved = autoMealNameInTz(loggedAt ?? new Date(), tz);
   }
-  await db.meal.create({ data: { userId, name: resolved, loggedAt } });
+  await db.$transaction(async (tx) => {
+    await lockForUser(tx, userId, "meals");
+    const at = loggedAt ?? new Date();
+    const repeat = await tx.meal.findFirst({
+      where: {
+        userId,
+        name: resolved,
+        foods: { none: {} },
+        createdAt: { gte: new Date(Date.now() - REPEAT_WINDOW_MS) },
+        // On this day, not merely just now: the same name on another day is
+        // another meal. (Past-day meals land on the current minute.)
+        loggedAt: {
+          gte: new Date(at.getTime() - 60_000 - REPEAT_WINDOW_MS),
+          lte: new Date(at.getTime() + 60_000),
+        },
+      },
+      select: { id: true },
+    });
+    if (!repeat) {
+      await tx.meal.create({ data: { userId, name: resolved, loggedAt } });
+    }
+  });
   revalidateMeals();
 }
 
-// NOTE: this file is "use server" — it may only export async functions, so
-// MealOption is intentionally NOT exported (consumers derive it from the
-// action's return type). Exporting a type here triggers a runtime 500.
+// MealOption isn't exported; consumers derive it from the action's return type.
 type MealOption = {
   /** Stable identity for React keys + selection, real or not. */
   key: string;
@@ -70,13 +98,13 @@ type MealOption = {
 export async function listMealsOnDay(dayKey: string): Promise<MealOption[]> {
   const userId = await requireUserId();
   const tz = await getProfileTimezone(userId);
-  const dayStart = startOfDayForDayKey(tz, dayKey);
-  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+  if (!isDayKey(dayKey)) throw new Error("Invalid date");
+  const { start, end } = dayRange(tz, dayKey);
 
   const todayKey = dayKeyInTz(tz);
   const [meals, defaults] = await Promise.all([
     db.meal.findMany({
-      where: { userId, loggedAt: { gte: dayStart, lt: dayEnd } },
+      where: { userId, loggedAt: { gte: start, lt: end } },
       orderBy: { loggedAt: "asc" },
       select: {
         id: true,
@@ -129,8 +157,8 @@ export async function listMealsOnDay(dayKey: string): Promise<MealOption[]> {
 /**
  * Resolve a default-meal placeholder to a real meal id, creating the row on
  * first use. Matches on name (case-insensitive), the same rule that decides
- * whether a placeholder is already "satisfied" — so this is idempotent and a
- * double-click can't produce two meals.
+ * whether a placeholder is already "satisfied" — so this is idempotent, and
+ * resolveMealOnDay's lock keeps a double-click from producing two meals.
  *
  * Without a `timeHhmm`, a meal that has to be created goes at the user's usual
  * time for it — their default meal of that name — or else now.
@@ -142,33 +170,26 @@ export async function ensureMealOnDay(
 ): Promise<number> {
   const userId = await requireUserId();
   const tz = await getProfileTimezone(userId);
-  if (isFutureDayKey(tz, dayKey)) throw new Error("Cannot log a future date");
+  assertLoggableDay(tz, dayKey);
+  if (timeHhmm && !isHhmm(timeHhmm)) throw new Error("Invalid time");
 
   const usual = timeHhmm
     ? null
     : await db.defaultMeal.findFirst({
-        where: { userId, name: { equals: name.trim(), mode: "insensitive" } },
+        where: { userId, name: { equals: cleanMealName(name), mode: "insensitive" } },
         select: { timeHhmm: true },
       });
-  const { id, created } = await resolveMealOnDay(db, {
-    userId,
-    tz,
-    dayKey,
-    name,
-    timeHhmm: timeHhmm ?? usual?.timeHhmm ?? timeInputValueInTz(new Date(), tz),
-  });
+  const { id, created } = await db.$transaction((tx) =>
+    resolveMealOnDay(tx, {
+      userId,
+      tz,
+      dayKey,
+      name,
+      timeHhmm: timeHhmm ?? usual?.timeHhmm ?? timeInputValueInTz(new Date(), tz),
+    })
+  );
   if (created) revalidateMeals();
   return id;
-}
-
-export async function renameMeal(id: number, name: string) {
-  const userId = await requireUserId();
-  const trimmed = name.trim();
-  await db.meal.updateMany({
-    where: { id, userId },
-    data: { name: trimmed.length > 0 ? trimmed : null },
-  });
-  revalidateMeals();
 }
 
 export async function updateMeal(
@@ -178,11 +199,18 @@ export async function updateMeal(
   const userId = await requireUserId();
   const data: { name?: string | null; loggedAt?: Date } = {};
   if (patch.name !== undefined) {
-    const trimmed = patch.name.trim();
-    data.name = trimmed.length > 0 ? trimmed : null;
+    data.name = cleanMealName(patch.name) || null;
   }
-  if (patch.loggedAt) data.loggedAt = patch.loggedAt;
-  await db.meal.updateMany({ where: { id, userId }, data });
+  if (patch.loggedAt) {
+    const at = new Date(patch.loggedAt);
+    if (Number.isNaN(at.getTime())) throw new Error("Invalid time");
+    const tz = await getProfileTimezone(userId);
+    // By day, like moveMeal: later today is fine, tomorrow isn't.
+    assertLoggableDay(tz, dayKeyInTz(tz, at));
+    data.loggedAt = at;
+  }
+  const { count } = await db.meal.updateMany({ where: { id, userId }, data });
+  if (count === 0) throw new Error("Meal not found");
   revalidateMeals();
 }
 
@@ -193,22 +221,26 @@ export async function updateMeal(
 // the meal it sits in, and nothing logged against another day is touched.
 // Activity, weight and the day's defaults are left alone; the untouched
 // default meals reappear as placeholders, which is what makes it a reset.
-export async function resetDay(dayKey: string) {
+// Returns how many meals went.
+export async function resetDay(dayKey: string): Promise<number> {
   const userId = await requireUserId();
   if (!isDayKey(dayKey)) throw new Error("Invalid date");
   const tz = await getProfileTimezone(userId);
-  const dayStart = startOfDayForDayKey(tz, dayKey);
-  const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
-  await db.meal.deleteMany({
-    where: { userId, loggedAt: { gte: dayStart, lt: dayEnd } },
+  const { start, end } = dayRange(tz, dayKey);
+  const { count } = await db.meal.deleteMany({
+    where: { userId, loggedAt: { gte: start, lt: end } },
   });
   revalidateMeals();
+  return count;
 }
 
-export async function deleteMeal(id: number) {
+/** Whether there was a meal to delete. Already gone isn't an error here — it's
+ *  what the user asked for — but an assistant needs to know (see mcp/). */
+export async function deleteMeal(id: number): Promise<boolean> {
   const userId = await requireUserId();
-  await db.meal.deleteMany({ where: { id, userId } });
+  const { count } = await db.meal.deleteMany({ where: { id, userId } });
   revalidateMeals();
+  return count > 0;
 }
 
 // Move a meal to another calendar day and/or time. `dayKey` is "YYYY-MM-DD"
@@ -218,7 +250,8 @@ export async function deleteMeal(id: number) {
 export async function moveMeal(id: number, dayKey: string, hhmm: string) {
   const userId = await requireUserId();
   const tz = await getProfileTimezone(userId);
-  if (isFutureDayKey(tz, dayKey)) throw new Error("Cannot log a future date");
+  assertLoggableDay(tz, dayKey);
+  if (!isHhmm(hhmm)) throw new Error("Invalid time");
   const loggedAt = instantOnDayInTz(tz, dayKey, hhmm);
 
   const meal = await db.meal.findFirst({
@@ -248,7 +281,8 @@ export async function moveMeal(id: number, dayKey: string, hhmm: string) {
 export async function copyMeal(id: number, dayKey: string, hhmm: string) {
   const userId = await requireUserId();
   const tz = await getProfileTimezone(userId);
-  if (isFutureDayKey(tz, dayKey)) throw new Error("Cannot log a future date");
+  assertLoggableDay(tz, dayKey);
+  if (!isHhmm(hhmm)) throw new Error("Invalid time");
   const loggedAt = instantOnDayInTz(tz, dayKey, hhmm);
 
   const source = await db.meal.findFirst({
@@ -258,28 +292,41 @@ export async function copyMeal(id: number, dayKey: string, hhmm: string) {
   if (!source) throw new Error("Meal not found");
 
   // Stamp the copied foods at the new time, nudged a millisecond apart so they
-  // keep their original order. Staying within the same minute keeps every food
-  // on the meal's calendar day (daily-history buckets foods by their own day).
-  await db.meal.create({
-    data: {
-      userId,
-      name: source.name,
-      loggedAt,
-      foods: {
-        create: source.foods.map((f, i) => ({
-          fdcId: f.fdcId,
-          recipeId: f.recipeId,
-          name: f.name,
-          brand: f.brand,
-          grams: f.grams,
-          kcal: f.kcal,
-          proteinG: f.proteinG,
-          carbsG: f.carbsG,
-          fatG: f.fatG,
-          loggedAt: new Date(loggedAt.getTime() + i),
-        })),
+  // keep their original order.
+  await db.$transaction(async (tx) => {
+    await lockForUser(tx, userId, "meals");
+    const repeat = await tx.meal.findFirst({
+      where: {
+        userId,
+        name: source.name,
+        loggedAt,
+        createdAt: { gte: new Date(Date.now() - REPEAT_WINDOW_MS) },
+        id: { not: source.id },
       },
-    },
+      select: { id: true },
+    });
+    if (repeat) return;
+    await tx.meal.create({
+      data: {
+        userId,
+        name: source.name,
+        loggedAt,
+        foods: {
+          create: source.foods.map((f, i) => ({
+            fdcId: f.fdcId,
+            recipeId: f.recipeId,
+            name: f.name,
+            brand: f.brand,
+            grams: f.grams,
+            kcal: f.kcal,
+            proteinG: f.proteinG,
+            carbsG: f.carbsG,
+            fatG: f.fatG,
+            loggedAt: new Date(loggedAt.getTime() + i),
+          })),
+        },
+      },
+    });
   });
   revalidateMeals();
 }

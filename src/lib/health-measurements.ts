@@ -25,7 +25,7 @@ import {
   WEIGHT_MIN_KG,
 } from "@/lib/bmr";
 import { MAX_SOURCE_LEN } from "@/lib/health-sync";
-import { round1 } from "@/lib/utils";
+import { round1, roundN } from "@/lib/utils";
 import { revalidateDiary } from "@/lib/revalidate";
 
 // Stable Health Connect clientRecordIds. Weight is per-log; height and body
@@ -91,11 +91,8 @@ export async function measurementState(
   // profile row. It only ever moves forward, which is all Health Connect
   // needs to tell an edit from a replay.
   const profileVersion = profile.updatedAt.getTime();
-  // Exact float compares are safe ONLY because every writer of these fields
-  // funnels through round1 — keep it that way.
-  const heightOwned = profile.heightCm !== profile.hcHeightCm;
-  const bodyFatOwned =
-    profile.bodyFatPct != null && profile.bodyFatPct !== profile.hcBodyFatPct;
+  const heightOwned = isOwned(profile.heightCm, profile.hcHeightCm);
+  const bodyFatOwned = isOwned(profile.bodyFatPct, profile.hcBodyFatPct);
 
   return {
     enabled: true,
@@ -147,6 +144,12 @@ export type MeasurementImportResult = {
   bodyFatApplied: boolean;
 };
 
+// Did the user set this value, as opposed to it being the one last imported?
+// Rounded on both sides: the profile form can hold more decimals than an import.
+function isOwned(value: number | null, imported: number | null): boolean {
+  return value != null && (imported == null || round1(value) !== round1(imported));
+}
+
 const usableId = (id: string) => id.length > 0 && id.length <= MAX_HC_ID_LEN;
 
 /**
@@ -154,7 +157,9 @@ const usableId = (id: string) => id.length > 0 && id.length <= MAX_HC_ID_LEN;
  * record id — the ledger remembers every id ever posted, so re-syncs and
  * deleted imports never duplicate or resurrect a row. Height and body fat are
  * one-shot the same way: a NEW external record overwrites the profile, but a
- * user edit afterwards sticks until the next new record appears.
+ * user edit sticks until something is measured after it. "After" is judged by
+ * the profile's last update, the nearest thing we store to when the edit was
+ * made; it can only be late, which errs toward keeping what the user typed.
  */
 export async function importMeasurements(
   userId: string,
@@ -162,7 +167,16 @@ export async function importMeasurements(
 ): Promise<MeasurementImportResult> {
   const profile = await db.profile.findUnique({
     where: { userId },
-    select: { healthSync: true, hcHeightId: true, hcBodyFatId: true },
+    select: {
+      healthSync: true,
+      updatedAt: true,
+      heightCm: true,
+      hcHeightId: true,
+      hcHeightCm: true,
+      bodyFatPct: true,
+      hcBodyFatId: true,
+      hcBodyFatPct: true,
+    },
   });
   const result: MeasurementImportResult = {
     enabled: Boolean(profile?.healthSync),
@@ -213,7 +227,7 @@ export async function importMeasurements(
       )
       .map((w) => ({
         userId,
-        weightKg: round1(w.kg),
+        weightKg: roundN(w.kg, 2),
         loggedAt: new Date(w.epochMs),
         hcId: w.hcId,
         source: w.source?.trim().slice(0, MAX_SOURCE_LEN) || null,
@@ -248,6 +262,7 @@ export async function importMeasurements(
     entry: { hcId: string; epochMs: number } | null,
     value: number | undefined,
     prevId: string | null,
+    owned: boolean,
     min: number,
     max: number
   ): number | null => {
@@ -255,6 +270,7 @@ export async function importMeasurements(
     const ok =
       usableId(entry.hcId) &&
       entry.hcId !== prevId &&
+      (!owned || entry.epochMs > profile.updatedAt.getTime()) &&
       value >= min &&
       value <= max &&
       usableEpoch(entry.epochMs);
@@ -265,6 +281,7 @@ export async function importMeasurements(
     data.height,
     data.height?.cm,
     profile.hcHeightId,
+    isOwned(profile.heightCm, profile.hcHeightCm),
     HEIGHT_MIN_CM,
     HEIGHT_MAX_CM
   );
@@ -278,6 +295,7 @@ export async function importMeasurements(
     data.bodyFat,
     data.bodyFat?.pct,
     profile.hcBodyFatId,
+    isOwned(profile.bodyFatPct, profile.hcBodyFatPct),
     BODY_FAT_MIN_PCT,
     BODY_FAT_MAX_PCT
   );

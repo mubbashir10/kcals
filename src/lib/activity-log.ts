@@ -17,25 +17,28 @@ export type ActivityLogInput = {
   activeKcal?: number | null;
 };
 
-function sanitizeInt(
-  value: number | null | undefined,
-  min: number,
-  max: number
-): number | null {
+/** The most a day may hold of each input. The one place these are stated. */
+export const ACTIVITY_MAX = {
+  steps: 200_000,
+  liftingMin: 600,
+  cardioMin: 600,
+  activeKcal: 10_000,
+} as const;
+
+function sanitizeInt(value: number | null | undefined, max: number): number | null {
   if (value == null || !Number.isFinite(value)) return null;
   const v = Math.round(value);
-  if (v < min || v > max) return null;
-  return v;
+  return v >= 0 && v <= max ? v : null;
 }
 
 /** The four inputs as whole numbers inside their accepted ranges; anything
- *  else becomes null. The one place those ranges are stated. */
+ *  else becomes null. */
 export function sanitizeActivity(input: ActivityLogInput): DayActivityInput {
   return {
-    steps: sanitizeInt(input.steps, 0, 200000),
-    liftingMin: sanitizeInt(input.liftingMin, 0, 600),
-    cardioMin: sanitizeInt(input.cardioMin, 0, 600),
-    activeKcal: sanitizeInt(input.activeKcal, 0, 10000),
+    steps: sanitizeInt(input.steps, ACTIVITY_MAX.steps),
+    liftingMin: sanitizeInt(input.liftingMin, ACTIVITY_MAX.liftingMin),
+    cardioMin: sanitizeInt(input.cardioMin, ACTIVITY_MAX.cardioMin),
+    activeKcal: sanitizeInt(input.activeKcal, ACTIVITY_MAX.activeKcal),
   };
 }
 
@@ -46,13 +49,22 @@ export function statedActivity(input: ActivityLogInput): DayActivityInput | null
   return Object.values(day).some((v) => v != null) ? day : null;
 }
 
+/**
+ * `storedBmrKcal` is the BMR already written for a PAST day. That day's resting
+ * burn was the body it happened to, so changing its activity later keeps it
+ * rather than restating it from today's weight.
+ */
 export function activityLogFields(
   profile: SnapshotProfile,
-  input: ActivityLogInput
+  input: ActivityLogInput,
+  storedBmrKcal?: number | null
 ) {
   // Steps are worth keeping even alongside a supplied total: the sync sends
   // both so the app can say "N steps · M kcal". They simply don't drive the
   // burn while the total is there — see activeKcal in lib/tdee.ts.
   const day = sanitizeActivity(input);
-  return { ...day, ...buildDailySnapshot(profile, day).columns };
+  const { columns } = buildDailySnapshot(profile, day);
+  if (storedBmrKcal == null) return { ...day, ...columns };
+  const activeKcal = columns.tdeeKcal - columns.bmrKcal;
+  return { ...day, bmrKcal: storedBmrKcal, tdeeKcal: storedBmrKcal + activeKcal };
 }

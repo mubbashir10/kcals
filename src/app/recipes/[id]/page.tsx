@@ -1,3 +1,5 @@
+import { cache } from "react";
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 
@@ -8,20 +10,33 @@ import { requireUserId } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
 
+// Shared by the title and the page, so naming the tab costs no second query.
+const loadRecipe = cache(async (rawId: string) => {
+  const id = /^\d{1,10}$/.test(rawId) ? Number(rawId) : NaN;
+  // Ids are int4; a larger one makes the query throw rather than find nothing.
+  if (!(id > 0 && id <= 2_147_483_647)) return null;
+  const userId = await requireUserId();
+  return db.recipe.findFirst({
+    where: { id, userId },
+    include: { ingredients: { orderBy: { position: "asc" } } },
+  });
+});
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}): Promise<Metadata> {
+  const recipe = await loadRecipe((await params).id);
+  return { title: recipe?.name ?? "Recipe" };
+}
+
 export default async function RecipeEditPage({
   params,
 }: {
   params: Promise<{ id: string }>;
 }) {
-  const { id: rawId } = await params;
-  const id = parseInt(rawId, 10);
-  if (!Number.isFinite(id)) notFound();
-
-  const userId = await requireUserId();
-  const recipe = await db.recipe.findFirst({
-    where: { id, userId },
-    include: { ingredients: { orderBy: { position: "asc" } } },
-  });
+  const recipe = await loadRecipe((await params).id);
   if (!recipe) notFound();
 
   return (
@@ -41,7 +56,7 @@ export default async function RecipeEditPage({
           >
             <ArrowLeft className="h-4 w-4" />
           </AppLink>
-          <span className="text-sm font-semibold tracking-tight">Recipe</span>
+          <h1 className="text-sm font-semibold tracking-tight">Recipe</h1>
         </div>
       </header>
 

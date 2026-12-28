@@ -8,17 +8,63 @@ import {
   dayKeyInTz,
   instantOnDayInTz,
   instantWithinDayInTz,
-  isFutureDayKey,
   isHhmm,
 } from "@/lib/clock";
 import { getProfileTimezone } from "@/lib/clock.server";
 import { saveAiFood, type AiFoodDraft } from "@/lib/ai-food";
+import { cleanLine } from "@/lib/food-format";
+import {
+  assertLoggableDay,
+  cleanMealName,
+  joinableMealWindow,
+  lockForUser,
+  resolveMealOnDay,
+} from "@/lib/meal-target";
+import {
+  MAX_LOGGED_KCAL,
+  MAX_MACRO_G,
+  MAX_PORTION_GRAMS,
+  storedNutrients,
+} from "@/lib/nutrition";
 import { ownedRecipeIds } from "@/lib/recipe-link";
 import { requireUserId } from "@/lib/session";
 import { persistableFdcId } from "@/lib/utils";
 import { revalidateDiary } from "@/lib/revalidate";
 
-const MEAL_JOIN_WINDOW_MS = 2 * 60 * 60 * 1000; // 2 hours
+/** One meal's worth, and then some. */
+const MAX_FOODS_PER_LOG = 100;
+
+/**
+ * One food as it may be stored: named columns only, every figure in range.
+ * This is a public endpoint and the types above aren't enforced at runtime —
+ * spreading the input would let a caller choose the row's id, and claim the
+ * ones everybody else's next foods are about to be given.
+ */
+function foodRow(input: LogFoodInput) {
+  const name = cleanLine(input.name, 200);
+  if (!name) throw new Error("Food name is required");
+  const inRange = (n: number, max: number) =>
+    typeof n === "number" && n >= 0 && n <= max;
+  if (!inRange(input.grams, MAX_PORTION_GRAMS)) {
+    throw new Error("Invalid serving size");
+  }
+  if (
+    !inRange(input.kcal, MAX_LOGGED_KCAL) ||
+    ![input.proteinG, input.carbsG, input.fatG].every((g) =>
+      inRange(g, MAX_MACRO_G)
+    )
+  ) {
+    throw new Error("Invalid nutrition");
+  }
+  return {
+    // Synthetic display-only ids are stored as null: no real reference.
+    fdcId: persistableFdcId(input.fdcId),
+    name,
+    brand: cleanLine(input.brand, 120) || null,
+    grams: input.grams,
+    ...storedNutrients(input),
+  };
+}
 
 export type LogFoodInput = {
   fdcId: number | null;
@@ -56,9 +102,11 @@ export type LogFoodOptions = {
  * Adds a food to the user's log.
  * - If `mealId` is provided, the food joins that meal (validated to belong
  *   to the signed-in user).
- * - Else if `newMealName` is provided, a new meal opens with that name.
- * - Else auto-grouping kicks in: join the most recent meal within the
- *   last 2 hours, or open a new auto-named one.
+ * - Else if `newMealName` is provided, a new meal opens with that name. With
+ *   `newMealTime` too it's a default meal's placeholder, which fills the meal
+ *   of that name if the day has gained one since the page rendered.
+ * - Else auto-grouping kicks in: join a meal from the last 2 hours of today,
+ *   or open a new auto-named one.
  */
 export async function logFood(
   input: LogFoodInput,
@@ -77,6 +125,8 @@ export async function logFoods(
   options: LogFoodOptions = {}
 ): Promise<{ mealId: number; createdMeal: boolean }> {
   if (inputs.length === 0) throw new Error("Nothing to log");
+  if (inputs.length > MAX_FOODS_PER_LOG) throw new Error("Too many foods at once");
+  const rows = inputs.map(foodRow);
   const userId = await requireUserId();
   const dayKey = options.dayKey ?? null;
 
@@ -86,9 +136,7 @@ export async function logFoods(
   // below keeps it short and off a second connection. Only needed when we
   // might open a meal (appending to an existing one carries its own day).
   const tz = options.mealId ? null : await getProfileTimezone(userId);
-  if (tz && dayKey && isFutureDayKey(tz, dayKey)) {
-    throw new Error("Cannot log a future date");
-  }
+  if (tz && dayKey) assertLoggableDay(tz, dayKey);
   // A scheduled time (from a default-meal placeholder) pins the new meal at
   // HH:MM on its day; otherwise a past day lands at the current time-of-day,
   // and "today" falls back to now().
@@ -102,9 +150,9 @@ export async function logFoods(
   } else if (tz && dayKey) {
     loggedAt = instantWithinDayInTz(tz, dayKey);
   }
+  const typedName = cleanMealName(options.newMealName);
   const mealName = tz
-    ? (typeof options.newMealName === "string" ? options.newMealName.trim() : "") ||
-      autoMealNameInTz(loggedAt ?? new Date(), tz)
+    ? typedName || autoMealNameInTz(loggedAt ?? new Date(), tz)
     : "";
 
   // Resolving/creating the meal and inserting the food run in one transaction
@@ -125,6 +173,16 @@ export async function logFoods(
         throw new Error("Meal not found");
       }
       mealId = owned.id;
+    } else if (tz && typedName && newMealTime) {
+      const meal = await resolveMealOnDay(tx, {
+        userId,
+        tz,
+        dayKey: dayKey ?? dayKeyInTz(tz),
+        name: typedName,
+        timeHhmm: newMealTime,
+      });
+      mealId = meal.id;
+      createdMeal = meal.created;
     } else if (typeof options.newMealName === "string") {
       const meal = await tx.meal.create({
         data: { userId, name: mealName, loggedAt },
@@ -134,16 +192,19 @@ export async function logFoods(
     } else {
       // auto-grouping (default). Only joins a recent meal when logging "today" —
       // the 2h window is relative to now, so a past day never matches and we
-      // open a fresh meal pinned to that day instead.
-      let meal = dayKey
-        ? null
-        : await tx.meal.findFirst({
-            where: {
-              userId,
-              loggedAt: { gte: new Date(Date.now() - MEAL_JOIN_WINDOW_MS) },
-            },
-            orderBy: { loggedAt: "desc" },
-          });
+      // open a fresh meal pinned to that day instead. Locked, so foods logged
+      // side by side land in one meal rather than opening one each.
+      await lockForUser(tx, userId, "meals");
+      let meal =
+        dayKey || !tz
+          ? null
+          : await tx.meal.findFirst({
+              where: {
+                userId,
+                loggedAt: joinableMealWindow(tz, dayKeyInTz(tz), new Date()),
+              },
+              orderBy: { loggedAt: "desc" },
+            });
       if (!meal) {
         meal = await tx.meal.create({
           data: { userId, name: mealName, loggedAt },
@@ -158,16 +219,14 @@ export async function logFoods(
       userId,
       inputs.map((i) => i.recipeId)
     );
+    const ownedRecipe = (id: number | null | undefined) =>
+      id != null && owned.has(id) ? id : null;
     const base = Date.now();
     await tx.food.createMany({
-      data: inputs.map((input, i) => ({
-        ...input,
-        recipeId:
-          input.recipeId != null && owned.has(input.recipeId) ? input.recipeId : null,
+      data: rows.map((row, i) => ({
+        ...row,
+        recipeId: ownedRecipe(inputs[i].recipeId),
         mealId,
-        // Drop synthetic display-only fdcIds (local "Reference" rows sit below
-        // int4's minimum and would throw on insert) — store null for those.
-        fdcId: persistableFdcId(input.fdcId),
         // A millisecond apart, so a batch keeps its order within the meal.
         loggedAt: new Date(base + i),
       })),
@@ -176,7 +235,7 @@ export async function logFoods(
     return { mealId, createdMeal };
   });
 
-  revalidateDiary();
+  revalidateDiary("/diary");
   // No redirect: the user often logs several foods in a row, so the client
   // keeps them on the search page and just closes the dialog. We hand back the
   // meal id so a follow-up add can append to this same meal instead of opening

@@ -13,7 +13,7 @@ import { CalorieRingBlock } from "@/components/calorie-ring-block";
 import type { CalorieDisplayMode } from "@/components/calorie-ring";
 import { metricColor } from "@/lib/metric-colors";
 import { displayWeight, type Units } from "@/lib/bmr";
-import type { WeekSummary as LoadedWeekSummary } from "@/lib/week";
+import { weekStartKeyFor, type WeekSummary as LoadedWeekSummary } from "@/lib/week";
 import type { GoalType } from "@/lib/goal";
 import type { MacroGoals } from "@/lib/macros";
 
@@ -21,7 +21,7 @@ import type { MacroGoals } from "@/lib/macros";
 // the two can't drift.
 export type WeekSummary = Pick<
   LoadedWeekSummary,
-  "loggedDays" | "balance" | "predictedWeightKg"
+  "loggedDays" | "todayLogged" | "balance" | "predictedWeightKg"
 >;
 
 export function DayHero({
@@ -59,7 +59,16 @@ export function DayHero({
     <Card className="gap-0 overflow-hidden rounded-3xl border-border/60 py-0 shadow-card-lg">
       <div className="vivid px-3 pb-3.5 pt-3 dark:border-b dark:border-border sm:px-4">
         <div className="mb-2.5 flex items-center justify-between gap-3 px-1">
-          <WeekSummaryLine summary={weekSummary} units={units} />
+          <WeekSummaryLine
+            summary={weekSummary}
+            units={units}
+            pastWeekOf={
+              weekStartKeyFor(activeDayKey, weekStartDay) ===
+              weekStartKeyFor(todayKey, weekStartDay)
+                ? null
+                : activeDayKey
+            }
+          />
           {/* The strip is quick access to this week; the calendar opens the
               full historical view. */}
           <AppLink
@@ -134,24 +143,27 @@ export function DayHero({
 function WeekSummaryLine({
   summary,
   units,
+  pastWeekOf,
 }: {
   summary: WeekSummary | null;
   units: Units;
+  /** The day in view when it falls in an earlier week; null for this one. */
+  pastWeekOf: string | null;
 }) {
   return (
     <AppLink
-      href="/week"
-      aria-label="View week summary"
+      href={pastWeekOf ? `/week?w=${pastWeekOf}` : "/week"}
       className="group flex min-w-0 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
     >
       <span className="shrink-0 text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
-        This week
+        {pastWeekOf ? "That week" : "This week"}
       </span>
       {summary && summary.loggedDays > 0 ? (
         <WeekBalanceLine summary={summary} units={units} />
       ) : (
         <span className="truncate text-xs text-muted-foreground">
-          Nothing logged yet
+          {/* The totals cover finished days, so the first day has none. */}
+          {summary?.todayLogged ? "Adds up from tomorrow" : "Nothing logged yet"}
         </span>
       )}
     </AppLink>

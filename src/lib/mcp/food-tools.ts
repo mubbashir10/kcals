@@ -33,7 +33,7 @@ import { defineTool, idSchema, macrosOut, nutrientsIn, per100gSchema, servingOut
 // normalized; here only the shape. The extras are optional — unknown stays
 // null rather than pretending to be zero.
 const customNutritionSchema = z.object({
-  kcal: z.number().gt(0),
+  kcal: z.number().min(0),
   protein_g: z.number().min(0).default(0),
   carbs_g: z.number().min(0).default(0),
   fat_g: z.number().min(0).default(0),
@@ -160,7 +160,12 @@ export function registerFoodTools(server: McpServer) {
       const foods = await db.customFood.findMany({
         where: {
           createdById: userId,
-          name: query ? { contains: query, mode: "insensitive" } : undefined,
+          OR: query
+            ? [
+                { name: { contains: query, mode: "insensitive" } },
+                { brand: { contains: query, mode: "insensitive" } },
+              ]
+            : undefined,
         },
         orderBy: { createdAt: "desc" },
         take: 100,
@@ -267,12 +272,14 @@ export function registerFoodTools(server: McpServer) {
       }),
     },
     async ({ name, ingredients, total_weight_g, servings }, userId) => {
-      const id = await createRecipe({
-        name,
-        totalWeightG: total_weight_g ?? null,
-        servings: servings ?? null,
-      });
-      await addRecipeIngredients(id, ingredients.map(ingredientInput));
+      const id = await createRecipe(
+        {
+          name,
+          totalWeightG: total_weight_g ?? null,
+          servings: servings ?? null,
+        },
+        ingredients.map(ingredientInput)
+      );
       return recipeOut(await ownRecipe(id, userId));
     }
   );
@@ -300,6 +307,16 @@ export function registerFoodTools(server: McpServer) {
     async (args, userId) => {
       const recipe = await ownRecipe(args.recipe_id, userId);
       const id = recipe.id;
+      // Checked before anything changes, so a wrong id can't leave the edit
+      // half done — or quietly do nothing.
+      const own = new Set(recipe.ingredients.map((i) => i.id));
+      const unknown = [
+        ...(args.set_ingredient_grams ?? []).map((s) => s.ingredient_id),
+        ...(args.remove_ingredient_ids ?? []),
+      ].filter((ingredientId) => !own.has(ingredientId));
+      if (unknown.length > 0) {
+        throw new Error(`Recipe ${id} has no ingredient ${unknown.join(", ")}`);
+      }
       if (args.name != null || args.total_weight_g !== undefined || args.servings !== undefined) {
         await updateRecipe(id, {
           name: args.name ?? recipe.name,
@@ -307,8 +324,6 @@ export function registerFoodTools(server: McpServer) {
           servings: args.servings === undefined ? recipe.servings : args.servings,
         });
       }
-      // The ingredient actions check ownership through the parent recipe, so
-      // an id from someone else's recipe is a silent no-op, never a leak.
       for (const { ingredient_id, grams } of args.set_ingredient_grams ?? []) {
         await updateRecipeIngredientGrams(ingredient_id, grams);
       }
@@ -331,7 +346,8 @@ export function registerFoodTools(server: McpServer) {
       inputSchema: z.object({ recipe_id: idSchema }),
       annotations: { destructiveHint: true, idempotentHint: true },
     },
-    async ({ recipe_id }) => {
+    async ({ recipe_id }, userId) => {
+      await ownRecipe(recipe_id, userId);
       await deleteRecipe(recipe_id);
     }
   );

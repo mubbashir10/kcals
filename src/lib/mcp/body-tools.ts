@@ -28,7 +28,14 @@ import {
   HEIGHT_MIN_CM,
   lbToKg,
 } from "@/lib/bmr";
-import { dayKeyInTz, timeInputValueInTz } from "@/lib/clock";
+import { ACTIVITY_MAX } from "@/lib/activity-log";
+import {
+  dayKeyInTz,
+  shiftDayKey,
+  startOfDayForDayKey,
+  timeInputValueInTz,
+} from "@/lib/clock";
+import { ACTIVITY_BURN_SELECT } from "@/lib/daily-snapshot";
 import { getProfileTimezone } from "@/lib/clock.server";
 import { loadDailyStats, type DailyStats } from "@/lib/daily-stats";
 import { db } from "@/lib/db";
@@ -37,7 +44,7 @@ import { listFriendSummaries } from "@/lib/friends";
 import { GOAL_PACES, GOAL_TYPES } from "@/lib/goal";
 import { LACTATION_BASES, LACTATION_STAGES, LACTATION_STATUSES } from "@/lib/lactation";
 import { MACRO_MODES, MACROS } from "@/lib/macros";
-import { round1 } from "@/lib/utils";
+import { round1, roundN } from "@/lib/utils";
 
 import { dateSchema, defineTool, goalGrams, idSchema, profileOf, SETUP_REQUIRED, timeSchema } from "./tool";
 
@@ -49,7 +56,7 @@ const weightSchema = z.object({
 });
 
 const toKg = ({ weight, unit }: z.infer<typeof weightSchema>) =>
-  unit === "lb" ? lbToKg(weight) : weight;
+  roundN(unit === "lb" ? lbToKg(weight) : weight, 2);
 
 const macroGoalSchema = z.object({
   mode: z.enum(MACRO_MODES).describe("auto = from the calorie goal, custom = fixed grams, off = not tracked"),
@@ -89,6 +96,13 @@ export function registerBodyTools(server: McpServer) {
     },
     async (args, userId) => {
       const profile = await profileOf(userId);
+      // Check everything before saving anything, so a refusal leaves the goals
+      // as they were rather than half changed.
+      for (const macro of MACROS) {
+        if (args[macro]?.mode === "custom" && args[macro].grams == null) {
+          throw new Error(`A custom ${macro} goal needs grams`);
+        }
+      }
       if (args.goal || args.pace) {
         const goal = args.goal ?? profile.goalType;
         const paced = goal === "loss" || goal === "gain";
@@ -101,11 +115,7 @@ export function registerBodyTools(server: McpServer) {
       if (args.target_kcal !== undefined) await setTrackKcal(args.target_kcal);
       for (const macro of MACROS) {
         const m = args[macro];
-        if (!m) continue;
-        if (m.mode === "custom" && m.grams == null) {
-          throw new Error(`A custom ${macro} goal needs grams`);
-        }
-        await setMacroGoal(macro, m.mode, m.grams ?? null);
+        if (m) await setMacroGoal(macro, m.mode, m.grams ?? null);
       }
       return targetsOut(await statsOf(userId));
     }
@@ -160,6 +170,7 @@ export function registerBodyTools(server: McpServer) {
         const b = args.breastfeeding;
         await setLactation(
           b.status,
+          // Null keeps the age already saved.
           b.baby_age ?? null,
           b.basis ?? (profile.lactationBasis as (typeof LACTATION_BASES)[number])
         );
@@ -192,7 +203,7 @@ export function registerBodyTools(server: McpServer) {
     },
     async (args) => {
       await logWeight(toKg(args), args.date ?? null);
-      return { weight_kg: round1(toKg(args)) };
+      return { weight_kg: toKg(args) };
     }
   );
 
@@ -206,13 +217,12 @@ export function registerBodyTools(server: McpServer) {
       annotations: { readOnlyHint: true },
     },
     async ({ days }, userId) => {
-      const [tz, logs] = await Promise.all([
-        getProfileTimezone(userId),
-        db.weightLog.findMany({
-          where: { userId, loggedAt: { gte: new Date(Date.now() - days * 86400_000) } },
-          orderBy: { loggedAt: "desc" },
-        }),
-      ]);
+      const tz = await getProfileTimezone(userId);
+      const since = startOfDayForDayKey(tz, shiftDayKey(dayKeyInTz(tz), -days));
+      const logs = await db.weightLog.findMany({
+        where: { userId, loggedAt: { gte: since } },
+        orderBy: { loggedAt: "desc" },
+      });
       return logs.map((w) => ({
         weight_id: w.id,
         date: dayKeyInTz(tz, w.loggedAt),
@@ -232,10 +242,10 @@ export function registerBodyTools(server: McpServer) {
       inputSchema: weightSchema.extend({ weight_id: idSchema }),
       annotations: { idempotentHint: true },
     },
-    async (args, userId) => {
-      await ownWeight(args.weight_id, userId);
-      await updateWeightLog(args.weight_id, toKg(args));
-      return { weight_id: args.weight_id, weight_kg: round1(toKg(args)) };
+    async (args) => {
+      const changed = await updateWeightLog(args.weight_id, toKg(args));
+      if (changed === 0) throw new Error(`No weigh-in ${args.weight_id}`);
+      return { weight_id: args.weight_id, weight_kg: toKg(args) };
     }
   );
 
@@ -246,10 +256,10 @@ export function registerBodyTools(server: McpServer) {
       title: "Delete a weigh-in",
       description: "Delete a recorded weigh-in (weight_id from list_weights).",
       inputSchema: z.object({ weight_id: idSchema }),
-      annotations: { destructiveHint: true, idempotentHint: true },
+      annotations: { destructiveHint: true },
     },
     async ({ weight_id }) => {
-      await deleteWeightLog(weight_id);
+      if ((await deleteWeightLog(weight_id)) === 0) throw new Error(`No weigh-in ${weight_id}`);
     }
   );
 
@@ -263,10 +273,10 @@ export function registerBodyTools(server: McpServer) {
       inputSchema: z
         .object({
           date: dateSchema.optional(),
-          steps: z.number().int().min(0).max(200000).optional(),
-          lifting_min: z.number().int().min(0).max(600).optional(),
-          cardio_min: z.number().int().min(0).max(600).optional(),
-          active_kcal: z.number().int().min(0).max(10000).optional(),
+          steps: z.number().int().min(0).max(ACTIVITY_MAX.steps).optional(),
+          lifting_min: z.number().int().min(0).max(ACTIVITY_MAX.liftingMin).optional(),
+          cardio_min: z.number().int().min(0).max(ACTIVITY_MAX.cardioMin).optional(),
+          active_kcal: z.number().int().min(0).max(ACTIVITY_MAX.activeKcal).optional(),
         })
         .refine(
           (a) => [a.steps, a.lifting_min, a.cardio_min, a.active_kcal].some((v) => v != null),
@@ -279,7 +289,9 @@ export function registerBodyTools(server: McpServer) {
         steps,
         liftingMin: lifting_min,
         cardioMin: cardio_min,
-        activeKcal: active_kcal,
+        // All zeros says "I didn't move", which only the total can hold: zero
+        // steps on their own read as nothing entered.
+        activeKcal: active_kcal ?? (steps || lifting_min || cardio_min ? undefined : 0),
       });
       return dayBurn(userId, date);
     }
@@ -335,8 +347,7 @@ export function registerBodyTools(server: McpServer) {
     },
     async (_args, userId) =>
       (await listFriendSummaries(userId)).map((f) => ({
-        name: f.name,
-        email: f.email,
+        name: f.name ?? f.email.split("@")[0],
         today: f.hasProfile
           ? {
               eaten_kcal: Math.round(f.consumedKcal),
@@ -418,7 +429,7 @@ async function dayBurn(userId: string, date: string | undefined) {
   const dayKey = date ?? dayKeyInTz(profile.timezone || "UTC");
   const row = await db.activityLog.findUnique({
     where: { userId_dayKey: { userId, dayKey } },
-    select: { bmrKcal: true, tdeeKcal: true },
+    select: ACTIVITY_BURN_SELECT,
   });
   if (row?.bmrKcal == null || row.tdeeKcal == null) return { date: dayKey };
   return {
@@ -427,9 +438,4 @@ async function dayBurn(userId: string, date: string | undefined) {
     active: Math.round(row.tdeeKcal - row.bmrKcal),
     tdee: Math.round(dayBurnKcal(row.tdeeKcal, profile)),
   };
-}
-
-async function ownWeight(id: number, userId: string) {
-  const w = await db.weightLog.findFirst({ where: { id, userId }, select: { id: true } });
-  if (!w) throw new Error(`No weigh-in ${id}`);
 }

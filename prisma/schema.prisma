@@ -25,14 +25,14 @@ model User {
   sessions Session[]
 
   // App relations
-  profile      Profile?
-  weightLogs   WeightLog[]
-  activityLogs ActivityLog[]
-  meals        Meal[]
-  defaultMeals DefaultMeal[]
-  recipes      Recipe[]
+  profile            Profile?
+  weightLogs         WeightLog[]
+  activityLogs       ActivityLog[]
+  meals              Meal[]
+  defaultMeals       DefaultMeal[]
+  recipes            Recipe[]
   // Custom foods this user contributed to the shared library.
-  createdCustomFoods CustomFood[] @relation("CustomFoodCreatedBy")
+  createdCustomFoods CustomFood[]  @relation("CustomFoodCreatedBy")
 
   // Friends — canonical: every friendship is stored as one row with
   // userAId < userBId, so each user shows up on either side.
@@ -55,6 +55,8 @@ model User {
 
   // What "Describe a meal" has learned from this user's corrections
   foodMemories FoodMemory[]
+
+  usageCounters UsageCounter[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -178,20 +180,36 @@ model OAuthCode {
 // the live access + refresh token pair; refreshing rotates both, and deleting
 // the row (Settings → disconnect) kills both at once.
 model OAuthGrant {
-  id               String   @id @default(cuid())
-  userId           String
-  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  clientId         String
-  clientName       String
-  accessTokenHash  String   @unique
-  accessExpiresAt  DateTime
-  refreshTokenHash String   @unique
-  refreshExpiresAt DateTime
-  createdAt        DateTime @default(now())
+  id                  String   @id @default(cuid())
+  userId              String
+  user                User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  clientId            String
+  clientName          String
+  accessTokenHash     String   @unique
+  accessExpiresAt     DateTime
+  refreshTokenHash    String   @unique
+  refreshExpiresAt    DateTime
+  // The refresh token this pair replaced. Seeing it again means two parties
+  // hold tokens from one grant, so the grant is revoked (see exchangeToken).
+  previousRefreshHash String?  @unique
+  createdAt           DateTime @default(now())
   // Bumped on every refresh — about hourly while an assistant is in use.
-  lastUsedAt       DateTime @default(now())
+  lastUsedAt          DateTime @default(now())
 
   @@index([userId])
+}
+
+// How many times today (UTC) a user has done something that costs money or
+// reaches other people. One row per user and kind, reset when the day changes.
+// See src/lib/quota.ts.
+model UsageCounter {
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind   String
+  day    String // YYYY-MM-DD, UTC
+  count  Int    @default(0)
+
+  @@id([userId, kind])
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -203,16 +221,16 @@ model Profile {
   userId String @unique
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  age        Int
-  sex        String // "male" | "female"
-  heightCm   Float
-  weightKg   Float
-  bodyFatPct Float?
-  units      String @default("metric") // "metric" | "imperial"
-  timezone   String @default("UTC") // IANA timezone, e.g. "America/New_York" — drives all date/time math in the app
+  age          Int
+  sex          String // "male" | "female"
+  heightCm     Float
+  weightKg     Float
+  bodyFatPct   Float?
+  units        String @default("metric") // "metric" | "imperial"
+  timezone     String @default("UTC") // IANA timezone, e.g. "America/New_York" — drives all date/time math in the app
   // Which weekday the week summary starts on. 0=Sunday … 6=Saturday (matches
   // JS getUTCDay). Default 1 = Monday.
-  weekStartDay Int @default(1)
+  weekStartDay Int    @default(1)
 
   // Goal — drives the "effective calorie target" used by the ring + macros.
   //   "loss"     → eat below TDEE by goalPace's deficit
@@ -267,6 +285,10 @@ model Profile {
   mealSortDir    String  @default("desc")
   // JSON array of widget IDs in display order. NULL = default order.
   widgetOrder    String?
+
+  // Whether friends see this person's weight and maintenance calories. Food,
+  // goals and activity are what being friends shares; a body weight is opt-in.
+  shareWeight Boolean @default(false)
 
   // Native Android only: whether the app reads Health Connect at all. The
   // shell checks this before touching the API, so turning it off also stops
@@ -462,13 +484,13 @@ model CustomFood {
 
   // Macros per 100g — null when unknown rather than 0, so we can show
   // "—" instead of pretending it's actually zero.
-  proteinG     Float?
-  carbsG       Float?
-  fatG         Float?
-  fiberG       Float?
-  sugarG       Float?
+  proteinG      Float?
+  carbsG        Float?
+  fatG          Float?
+  fiberG        Float?
+  sugarG        Float?
   saturatedFatG Float?
-  sodiumMg     Float?
+  sodiumMg      Float?
   cholesterolMg Float?
 
   // Optional default serving — e.g. 250g labelled "1 cup".
@@ -495,6 +517,7 @@ model CustomFood {
   // extensions here takes a Prisma preview feature.
   @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "CustomFood_name_trgm_idx")
   @@index([createdAt])
+  @@index([createdById, createdAt])
 }
 
 enum CustomFoodSource {
@@ -514,7 +537,7 @@ model Food {
   // SetNull on delete so a deleted recipe doesn't nuke the diary row —
   // the nutrient snapshot still tells the historical story.
   recipeId  Int?
-  recipe    Recipe? @relation(fields: [recipeId], references: [id], onDelete: SetNull)
+  recipe    Recipe?  @relation(fields: [recipeId], references: [id], onDelete: SetNull)
   name      String
   brand     String?
   grams     Float // serving size logged
@@ -576,12 +599,12 @@ model RecipeIngredient {
   fdcId Int?
 
   // Snapshot of the ingredient as it was when added.
-  name         String
-  brand        String?
+  name           String
+  brand          String?
   per100Kcal     Float
-  per100ProteinG Float @default(0)
-  per100CarbsG   Float @default(0)
-  per100FatG     Float @default(0)
+  per100ProteinG Float   @default(0)
+  per100CarbsG   Float   @default(0)
+  per100FatG     Float   @default(0)
 
   // How much of this ingredient went into the recipe.
   grams    Float

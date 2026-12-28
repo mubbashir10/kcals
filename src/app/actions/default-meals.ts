@@ -2,6 +2,8 @@
 
 import { db } from "@/lib/db";
 import { isHhmm } from "@/lib/clock";
+import { cleanLine } from "@/lib/food-format";
+import { MAX_MEAL_NAME } from "@/lib/meal-target";
 import { requireUserId } from "@/lib/session";
 import { revalidateDiary } from "@/lib/revalidate";
 
@@ -16,10 +18,10 @@ type DefaultMealRow = {
 };
 
 function cleanName(name: string): string {
-  const trimmed = name.trim();
-  if (trimmed.length === 0) throw new Error("Meal name is required");
-  if (trimmed.length > 60) throw new Error("Meal name is too long");
-  return trimmed;
+  const cleaned = cleanLine(name, MAX_MEAL_NAME + 1);
+  if (cleaned.length === 0) throw new Error("Meal name is required");
+  if (cleaned.length > MAX_MEAL_NAME) throw new Error("Meal name is too long");
+  return cleaned;
 }
 
 function cleanTime(timeHhmm: string): string {
@@ -64,10 +66,11 @@ export async function updateDefaultMeal(
   values: { name: string; timeHhmm: string }
 ) {
   const userId = await requireUserId();
-  await db.defaultMeal.updateMany({
+  const { count } = await db.defaultMeal.updateMany({
     where: { id, userId },
     data: { name: cleanName(values.name), timeHhmm: cleanTime(values.timeHhmm) },
   });
+  if (count === 0) throw new Error("Meal not found");
   revalidate();
 }
 

@@ -6,10 +6,8 @@ import { Check, WifiOff } from "lucide-react";
 
 import { nativePlatform, whenNativeReady } from "@/lib/native";
 import { takeVerifier } from "@/lib/native-auth";
-
-// Where we stash the FCM token client-side so it can be unregistered on
-// sign-out (matters on shared devices — see the push effect).
-const PUSH_TOKEN_KEY = "kcals.push-token";
+import { rememberPushToken, unregisterPush } from "@/lib/push-client";
+import { safePath } from "@/lib/safe-path";
 
 // Single client-side coordinator for the Capacitor native shell. Mounted once
 // in the root layout; its entire body no-ops on web (guarded by isNative), so
@@ -178,18 +176,22 @@ export function NativeBridge() {
         }
         if (parsed.protocol === "kcals:" && parsed.host === "auth-callback") {
           const code = parsed.searchParams.get("code");
-          const from = parsed.searchParams.get("from");
+          const dest = safePath(parsed.searchParams.get("from"));
           Browser.close().catch(() => {});
           if (code) {
             // Attach the secret verifier this WebView kept when it started
             // sign-in; /consume only mints a session if it hashes to the code's
             // bound challenge, so an intercepted code alone is useless.
             const params = new URLSearchParams({ code, v: takeVerifier() });
-            if (from) params.set("from", from);
+            if (dest !== "/") params.set("from", dest);
             const consumeUrl = `/native/auth/consume?${params.toString()}`;
-            const dest = from || "/";
             fetch(consumeUrl, { credentials: "same-origin" })
-              .then(() => {
+              .then((res) => {
+                // An expired or already-used code bounces to /signin.
+                if (new URL(res.url).pathname === "/signin") {
+                  showHint("Sign-in didn't finish. Please try again.", 4000);
+                  return;
+                }
                 router.replace(dest);
                 router.refresh();
               })
@@ -243,14 +245,6 @@ export function NativeBridge() {
     let cancelled = false;
     const cleanups: Array<() => void> = [];
 
-    const readToken = () => {
-      try {
-        return localStorage.getItem(PUSH_TOKEN_KEY) ?? "";
-      } catch {
-        return "";
-      }
-    };
-
     (async () => {
       if (!(await whenNativeReady()) || cancelled) return;
       let authed = false;
@@ -264,18 +258,7 @@ export function NativeBridge() {
       if (cancelled) return;
 
       if (!authed) {
-        const stale = readToken();
-        if (stale) {
-          try {
-            localStorage.removeItem(PUSH_TOKEN_KEY);
-          } catch {}
-          fetch("/api/push/unregister", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ token: stale }),
-            keepalive: true,
-          }).catch(() => {});
-        }
+        await unregisterPush();
         return;
       }
 
@@ -289,9 +272,7 @@ export function NativeBridge() {
       const regHandle = await PushNotifications.addListener(
         "registration",
         (token) => {
-          try {
-            localStorage.setItem(PUSH_TOKEN_KEY, token.value);
-          } catch {}
+          rememberPushToken(token.value);
           fetch("/api/push/register", {
             method: "POST",
             headers: { "Content-Type": "application/json" },

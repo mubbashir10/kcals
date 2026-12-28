@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import {
   DndContext,
   KeyboardSensor,
@@ -22,6 +22,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { GripVertical } from "lucide-react";
 
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import { setWidgetOrder } from "@/app/actions/widgets";
 import type { ReorderableWidgetId } from "@/lib/widget-order";
@@ -29,6 +30,15 @@ import type { ReorderableWidgetId } from "@/lib/widget-order";
 export type SortableWidgetItem = {
   id: ReorderableWidgetId;
   node: React.ReactNode;
+};
+
+// Weight carries the activity card with it on the dashboard.
+const WIDGET_NAMES: Record<ReorderableWidgetId, string> = {
+  maintenance: "maintenance",
+  activity: "activity",
+  weight: "weight and activity",
+  meals: "meals",
+  friends: "friends",
 };
 
 export function SortableWidgets({
@@ -43,7 +53,16 @@ export function SortableWidgets({
 
   const [order, setOrder] = useState<ReorderableWidgetId[]>(visibleIds);
   const [activeId, setActiveId] = useState<ReorderableWidgetId | null>(null);
-  const [, startTransition] = useTransition();
+  const [, save] = useSave();
+
+  // Take the server's order whenever it changes: a widget hidden or shown since,
+  // or a reorder made on another device.
+  const serverOrder = visibleIds.join();
+  const [seenOrder, setSeenOrder] = useState(serverOrder);
+  if (serverOrder !== seenOrder) {
+    setSeenOrder(serverOrder);
+    setOrder(visibleIds);
+  }
 
   const sensors = useSensors(
     // No delay on pointer — the explicit drag handle is the activation.
@@ -86,9 +105,7 @@ export function SortableWidgets({
         allInOrder.push(id);
       }
     }
-    startTransition(async () => {
-      await setWidgetOrder(allInOrder);
-    });
+    save(() => setWidgetOrder(allInOrder), { onError: () => setOrder(order) });
   }
 
   return (
@@ -168,7 +185,7 @@ function SortableItem({
       <button
         ref={setActivatorNodeRef}
         type="button"
-        aria-label="Drag to reorder"
+        aria-label={`Drag to reorder ${WIDGET_NAMES[id]}`}
         {...attributes}
         {...listeners}
         className={cn(

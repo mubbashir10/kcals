@@ -15,9 +15,15 @@
 // Server-side only — never import from a client component. Requires
 // GOOGLE_GENERATIVE_AI_API_KEY (get one at https://aistudio.google.com).
 
-import { clampMacroG, MAX_MACRO_PER_100G, type Nutrients } from "@/lib/nutrition";
+import {
+  clampMacroG,
+  MAX_MACRO_PER_100G,
+  plausiblePer100g,
+  type Nutrients,
+} from "@/lib/nutrition";
 import { db } from "@/lib/db";
-import { titleCase } from "@/lib/food-format";
+import { cleanLine, titleCase } from "@/lib/food-format";
+import { lockForUser } from "@/lib/meal-target";
 import { round1 } from "@/lib/utils";
 import { generateObject, generateText } from "ai";
 import { google } from "@ai-sdk/google";
@@ -26,11 +32,18 @@ import { z } from "zod";
 const AI_FOOD_MODEL_ID = "gemini-3.1-flash-lite";
 
 // Synthetic-id range for AI results that have NOT yet been saved to the
-// DB. Lives below the OFF floor in openfoodfacts.ts (−1_000_000_000) so
-// the two never collide. Approval moves the row into CustomFood with a
+// DB. Below int4's minimum and clear of the other display-only ranges (see
+// openfoodfacts.ts). Approval moves the row into CustomFood with a
 // real id, and the result is then surfaced with `-customFood.id` like
 // any other community entry.
-const AI_PREVIEW_ID = -2_000_000_000;
+const AI_PREVIEW_ID = -2_500_000_000;
+
+/** When to give up on a model call: when the caller has gone, or after `ms`.
+ *  A stalled call otherwise leaves a spinner nothing ever ends. */
+export function modelDeadline(ms: number, signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 
 const NutritionSchema = z.object({
   // The model's normalized, search-corroborated name for the food. We
@@ -100,78 +113,79 @@ export type AiFoodResult = {
 
 /**
  * Ask Gemini for per-100g nutrition for the given query, grounded with
- * Google Search. Returns a single AiFoodResult on success, or null when
- * the model declines / errors. The caller is responsible for showing
- * the result to the user and only persisting it on explicit approval.
+ * Google Search. Returns a single AiFoodResult on success, or null when the
+ * model found nothing believable. Throws when the model can't be reached,
+ * which is a different thing to tell the user. The caller is responsible for
+ * showing the result and only persisting it on explicit approval.
  */
 export async function generateAiFood(
-  query: string
+  query: string,
+  signal?: AbortSignal
 ): Promise<AiFoodResult | null> {
   const trimmed = query.trim();
   if (trimmed.length < 2) return null;
 
-  try {
-    // Step 1 — grounded research. Free text + source URLs.
-    const grounded = await generateText({
-      model: google(AI_FOOD_MODEL_ID),
-      tools: {
-        google_search: google.tools.googleSearch({}),
-      },
-      system:
-        "You research nutrition information for foods. Always call google_search to find authoritative per-100g nutrition data. Prefer USDA, official nutrition databases, and brand-published label values over recipe blogs. If the food appears to be a real product or dish, summarize: canonical name, per-100g kcal/protein/carbs/fat, typical serving size, and how confident the sources made you. If no reliable info exists (obscure local brand, made-up name, etc.), say so explicitly.",
-      prompt: `Research per-100g nutrition for: ${trimmed}`,
-    });
+  const abortSignal = modelDeadline(45_000, signal);
 
-    const groundedText = grounded.text?.trim() ?? "";
-    if (groundedText.length === 0) {
-      console.warn("[ai-food] grounded step returned empty text", { query });
-      return null;
-    }
+  // Step 1 — grounded research. Free text + source URLs.
+  const grounded = await generateText({
+    model: google(AI_FOOD_MODEL_ID),
+    tools: {
+      google_search: google.tools.googleSearch({}),
+    },
+    system:
+      "You research nutrition information for foods. Always call google_search to find authoritative per-100g nutrition data. Prefer USDA, official nutrition databases, and brand-published label values over recipe blogs. If the food appears to be a real product or dish, summarize: canonical name, per-100g kcal/protein/carbs/fat, typical serving size, and how confident the sources made you. If no reliable info exists (obscure local brand, made-up name, etc.), say so explicitly.",
+    prompt: `Research per-100g nutrition for: ${trimmed}`,
+    abortSignal,
+  });
 
-    const sources = (grounded.sources ?? [])
-      .filter((s) => s.sourceType === "url")
-      .map((s) => s.url)
-      .filter((u): u is string => typeof u === "string" && u.length > 0)
-      .slice(0, 10);
-
-    // Step 2 — structure the grounded text. No tools, no search; just
-    // schema-enforced extraction so we get clean numbers back.
-    const { object: data } = await generateObject({
-      model: google(AI_FOOD_MODEL_ID),
-      schema: NutritionSchema,
-      schemaName: "FoodNutrition",
-      schemaDescription:
-        "Per-100g nutrition for a single food item, extracted from grounded research.",
-      system:
-        "Extract per-100g nutrition values from the research notes. Use the numbers exactly as cited. If the notes say no reliable info was found, set notFound=true and leave numeric fields at 0.",
-      prompt: `Research notes for "${trimmed}":\n\n${groundedText}`,
-    });
-
-    if (data.notFound || data.kcal <= 0) {
-      return null;
-    }
-
-    return {
-      fdcId: AI_PREVIEW_ID,
-      name: data.canonicalName || trimmed,
-      brand: null,
-      dataType: "AI",
-      per100g: {
-        kcal: Math.max(0, data.kcal),
-        proteinG: Math.max(0, data.proteinG),
-        carbsG: Math.max(0, data.carbsG),
-        fatG: Math.max(0, data.fatG),
-      },
-      servingSizeG: data.servingSizeG,
-      servingLabel: data.servingLabel,
-      aiModel: AI_FOOD_MODEL_ID,
-      aiSources: sources,
-      aiConfidence: data.confidence,
-    };
-  } catch (err) {
-    console.error("[ai-food] generation failed", err);
+  const groundedText = grounded.text?.trim() ?? "";
+  if (groundedText.length === 0) {
+    console.warn("[ai-food] grounded step returned empty text", { query });
     return null;
   }
+
+  const sources = (grounded.sources ?? [])
+    .filter((s) => s.sourceType === "url")
+    .map((s) => s.url)
+    .filter((u): u is string => typeof u === "string" && u.length > 0)
+    .slice(0, 10);
+
+  // Step 2 — structure the grounded text. No tools, no search; just
+  // schema-enforced extraction so we get clean numbers back.
+  const { object: data } = await generateObject({
+    model: google(AI_FOOD_MODEL_ID),
+    schema: NutritionSchema,
+    schemaName: "FoodNutrition",
+    schemaDescription:
+      "Per-100g nutrition for a single food item, extracted from grounded research.",
+    system:
+      "Extract per-100g nutrition values from the research notes. Use the numbers exactly as cited. If the notes say no reliable info was found, set notFound=true and leave numeric fields at 0.",
+    prompt: `Research notes for "${trimmed}":\n\n${groundedText}`,
+    abortSignal,
+  });
+
+  const per100g: Nutrients = {
+    kcal: data.kcal,
+    proteinG: clampMacroG(data.proteinG, MAX_MACRO_PER_100G),
+    carbsG: clampMacroG(data.carbsG, MAX_MACRO_PER_100G),
+    fatG: clampMacroG(data.fatG, MAX_MACRO_PER_100G),
+  };
+  // Same check saveAiFood makes, so nothing is offered that can't be saved.
+  if (data.notFound || !plausiblePer100g(per100g)) return null;
+
+  return {
+    fdcId: AI_PREVIEW_ID,
+    name: data.canonicalName || trimmed,
+    brand: null,
+    dataType: "AI",
+    per100g,
+    servingSizeG: data.servingSizeG,
+    servingLabel: data.servingLabel,
+    aiModel: AI_FOOD_MODEL_ID,
+    aiSources: sources,
+    aiConfidence: data.confidence,
+  };
 }
 
 // ───────────────────────────────────────────────────────────────────────
@@ -208,34 +222,49 @@ export async function saveAiFood(
   // the manually-entered ones ("Qalmi Date", not "qalmi date") — the model
   // is told to return a lowercase canonical name, so this is the gate that
   // normalizes it for storage.
-  const name = titleCase(input.name.trim());
+  const name = titleCase(cleanLine(input.name, 121));
   if (name.length === 0 || name.length > 120) {
     throw new Error("Invalid name");
   }
-  if (!Number.isFinite(input.kcal) || input.kcal <= 0 || input.kcal > 900) {
-    throw new Error("Implausible kcal");
-  }
+  const figures = {
+    kcal: round1(input.kcal),
+    proteinG: clampMacroG(input.proteinG, MAX_MACRO_PER_100G),
+    carbsG: clampMacroG(input.carbsG, MAX_MACRO_PER_100G),
+    fatG: clampMacroG(input.fatG, MAX_MACRO_PER_100G),
+  };
+  if (!plausiblePer100g(figures)) throw new Error("Implausible kcal");
 
-  const food = await db.customFood.create({
-    data: {
-      createdById: userId,
-      name,
-      brand: null,
-      kcal: round1(input.kcal),
-      proteinG: clampMacroG(input.proteinG, MAX_MACRO_PER_100G),
-      carbsG: clampMacroG(input.carbsG, MAX_MACRO_PER_100G),
-      fatG: clampMacroG(input.fatG, MAX_MACRO_PER_100G),
-      servingSizeG:
-        input.servingSizeG != null && input.servingSizeG > 0
-          ? round1(Math.min(input.servingSizeG, 5000))
-          : null,
-      servingLabel: input.servingLabel?.trim() || null,
-      source: "AI",
-      aiModel: input.aiModel,
-      // De-dup + cap so a chatty model can't bloat the row.
-      aiSources: Array.from(new Set(input.aiSources)).slice(0, 10),
-    },
-    select: { id: true },
+  return db.$transaction(async (tx) => {
+    // Approving the same estimate again — a second tap, a retried save — is
+    // the same food, not another copy in everyone's search.
+    await lockForUser(tx, userId, `ai-food:${name}`);
+    const same = await tx.customFood.findFirst({
+      where: { createdById: userId, source: "AI", name, ...figures },
+      select: { id: true },
+    });
+    if (same) return same.id;
+
+    const food = await tx.customFood.create({
+      data: {
+        createdById: userId,
+        name,
+        brand: null,
+        ...figures,
+        servingSizeG:
+          input.servingSizeG != null && input.servingSizeG > 0
+            ? round1(Math.min(input.servingSizeG, 5000))
+            : null,
+        servingLabel: cleanLine(input.servingLabel, 60) || null,
+        source: "AI",
+        // The client hands the draft back, so neither of these is taken on
+        // trust: the model is ours to name, and a source has to be a web link.
+        aiModel: AI_FOOD_MODEL_ID,
+        aiSources: Array.from(new Set(input.aiSources))
+          .filter((s) => typeof s === "string" && /^https?:\/\/\S{1,1000}$/.test(s))
+          .slice(0, 10),
+      },
+      select: { id: true },
+    });
+    return food.id;
   });
-  return food.id;
 }

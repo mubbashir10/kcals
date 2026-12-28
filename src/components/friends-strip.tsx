@@ -59,7 +59,7 @@ function FriendRow({ friend }: { friend: FriendSummary }) {
     >
       <Avatar className="h-10 w-10 shrink-0">
         {friend.image && (
-          <AvatarImage src={friend.image} referrerPolicy="no-referrer" />
+          <AvatarImage src={friend.image} alt="" referrerPolicy="no-referrer" />
         )}
         <AvatarFallback className="bg-muted text-sm font-semibold">
           {initial}
@@ -101,7 +101,7 @@ function InviteRow() {
       </div>
       <div className="flex-1">
         <div className="text-sm font-medium">Invite a friend</div>
-        <div className="text-[11px] text-muted-foreground/80">
+        <div className="text-[11px] text-muted-foreground">
           See each other&apos;s daily stats
         </div>
       </div>

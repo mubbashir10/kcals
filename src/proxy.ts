@@ -2,8 +2,9 @@ import NextAuth from "next-auth";
 import { NextResponse } from "next/server";
 
 import authConfig from "@/auth.config";
+import { safePath } from "@/lib/safe-path";
 
-// Edge runtime — uses the lightweight config (no Prisma).
+// Runs before every page, so it uses the lightweight config (no Prisma).
 const { auth } = NextAuth(authConfig);
 
 const PUBLIC_PATHS = ["/signin"];
@@ -13,6 +14,10 @@ export default auth((req) => {
   const isPublic = PUBLIC_PATHS.some((p) => pathname.startsWith(p));
 
   if (!req.auth && !isPublic) {
+    // A fetch would follow the redirect and get the sign-in page's HTML.
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json({ error: "Please sign in again." }, { status: 401 });
+    }
     const signInUrl = new URL("/signin", req.nextUrl);
     // Keep the query: the OAuth consent screen is nothing without its params.
     if (pathname !== "/") {
@@ -22,7 +27,11 @@ export default auth((req) => {
   }
 
   if (req.auth && isPublic) {
-    return NextResponse.redirect(new URL("/", req.nextUrl));
+    // Already signed in (in another tab, say): carry on to where they were
+    // headed, or connecting an assistant would end on the home page.
+    const from = safePath(req.nextUrl.searchParams.get("from"));
+    const dest = from.startsWith("/signin") ? "/" : from;
+    return NextResponse.redirect(new URL(dest, req.nextUrl));
   }
 
   return NextResponse.next();
@@ -45,7 +54,8 @@ export const config = {
   // `api/mcp` and `api/oauth` are for AI assistants, which carry a bearer
   // token instead of a cookie and check it themselves (see src/lib/oauth.ts);
   // only the human-facing /oauth/authorize consent page stays behind sign-in.
+  // `api/push/unregister` runs precisely when the user has signed out.
   matcher: [
-    "/((?!api/auth|api/app-version|api/mcp|api/oauth/|native/auth/|install|download|_next/static|_next/image|favicon.ico|icon|apple-icon|manifest.webmanifest|screenshot-|\\.well-known|sw.js|opengraph-image|twitter-image|robots.txt|sitemap.xml).*)",
+    "/((?!api/auth|api/app-version|api/mcp|api/oauth/|api/push/unregister|native/auth/|install|download|_next/static|_next/image|favicon.ico|icon|apple-icon|manifest.webmanifest|screenshot-|\\.well-known|sw.js|opengraph-image|twitter-image|robots.txt|sitemap.xml).*)",
   ],
 };

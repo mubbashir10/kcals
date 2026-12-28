@@ -1,8 +1,9 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { CalendarRange } from "lucide-react";
 
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import { setWeekStartDay } from "@/app/actions/widgets";
 
@@ -19,19 +20,13 @@ const DAYS: { value: number; short: string; full: string }[] = [
 
 export function WeekStartSettings({ initial }: { initial: number }) {
   const [value, setValue] = useState(initial);
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   function set(next: number) {
     if (next === value) return;
     const prev = value;
     setValue(next);
-    startTransition(async () => {
-      try {
-        await setWeekStartDay(next);
-      } catch {
-        setValue(prev);
-      }
-    });
+    save(() => setWeekStartDay(next), { onError: () => setValue(prev) });
   }
 
   return (
@@ -41,6 +36,8 @@ export function WeekStartSettings({ initial }: { initial: number }) {
         <span className="text-sm font-medium">Week starts on</span>
       </div>
       <div
+        role="group"
+        aria-label="Week starts on"
         className={cn(
           "flex w-full gap-1",
           pending && "opacity-60"
@@ -59,7 +56,7 @@ export function WeekStartSettings({ initial }: { initial: number }) {
               className={cn(
                 "flex-1 rounded-lg py-1.5 text-[11px] font-medium tabular-nums transition-all",
                 active
-                  ? "bg-grad-primary text-primary-foreground shadow-glow"
+                  ? "bg-grad-primary text-white shadow-glow"
                   : "bg-muted text-muted-foreground hover:text-foreground"
               )}
             >
@@ -68,7 +65,7 @@ export function WeekStartSettings({ initial }: { initial: number }) {
           );
         })}
       </div>
-      <p className="mt-2 text-[11px] text-muted-foreground/70">
+      <p className="mt-2 text-[11px] text-muted-foreground">
         Sets the 7-day span on your{" "}
         <span className="text-foreground/70">week summary</span>.
       </p>

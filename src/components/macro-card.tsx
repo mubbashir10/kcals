@@ -9,13 +9,12 @@ type Props = {
   label: string;
   value: number;
   goal: MacroGoal;
-  unit?: string;
   color: string;
   /** Drop the card chrome — renders inline, for use inside another board. */
   flat?: boolean;
 };
 
-export function MacroCard({ label, value, goal, unit = "g", color, flat = false }: Props) {
+export function MacroCard({ label, value, goal, color, flat = false }: Props) {
   const tracked = goal.kind !== "off";
   const goalG = tracked ? goal.g : null;
   const pct = percentOfGoal(value, goalG);
@@ -31,13 +30,12 @@ export function MacroCard({ label, value, goal, unit = "g", color, flat = false 
           {value}
         </span>
         {tracked ? (
-          <span className="text-[11px] tabular-nums text-muted-foreground/80">
-            /{goalG}
-            {unit}
+          <span className="text-[11px] tabular-nums text-muted-foreground">
+            /{goalG}g
           </span>
         ) : (
           <span
-            className="inline-flex items-center text-[11px] text-muted-foreground/60"
+            className="inline-flex items-center text-[11px] text-muted-foreground"
             title="Not tracked"
           >
             <span className="mr-0.5">/</span>
@@ -48,6 +46,7 @@ export function MacroCard({ label, value, goal, unit = "g", color, flat = false 
 
       {tracked && (
         <Progress
+          aria-label={`${label} goal`}
           value={pct}
           indicatorColor={color}
           className="mt-3 [&_[data-slot=progress-track]]:h-1.5"

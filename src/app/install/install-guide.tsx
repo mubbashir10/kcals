@@ -42,7 +42,7 @@ export function InstallGuide() {
       <div className="space-y-6">
         <a
           href="/download"
-          className="inline-flex h-12 w-full items-center justify-center gap-2.5 rounded-full bg-grad-primary text-sm font-semibold text-primary-foreground shadow-glow transition-transform active:translate-y-px"
+          className="inline-flex h-12 w-full items-center justify-center gap-2.5 rounded-full bg-grad-primary text-sm font-semibold text-white shadow-glow transition-transform active:translate-y-px"
         >
           <Download className="h-4 w-4" />
           Download for Android
@@ -62,7 +62,7 @@ export function InstallGuide() {
           </Step>
           <Step n={4}>Open kcals and sign in with Google.</Step>
         </ol>
-        <p className="text-xs leading-relaxed text-muted-foreground/70">
+        <p className="text-xs leading-relaxed text-muted-foreground">
           Already have the old &ldquo;kcals&rdquo; shortcut installed? Uninstall
           it first — this is the real app (with reminders and activity sync).
           The web version at kcals.app keeps working in your browser regardless.
@@ -107,7 +107,7 @@ export function InstallGuide() {
       <p className="rounded-xl border border-border/60 bg-card px-4 py-3 text-center font-mono text-foreground">
         kcals.app/install
       </p>
-      <p className="text-xs text-muted-foreground/70">
+      <p className="text-xs text-muted-foreground">
         On a computer or iPhone you can just use kcals.app in your browser.
       </p>
     </div>

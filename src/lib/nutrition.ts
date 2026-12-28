@@ -3,7 +3,7 @@
 // portioned food. One copy means the zero-guard and the rounding behave the
 // same wherever a food is scaled.
 
-import { round1 } from "@/lib/utils";
+import { parseNumber, round1, roundN } from "@/lib/utils";
 
 /** Energy + the three macros. The shape of a food row, a portion, or a basis. */
 export type Nutrients = {
@@ -107,7 +107,8 @@ export function sumNutrients(items: Nutrients[]): Nutrients {
   );
 }
 
-/** Round a nutrient set to 1dp — the precision we persist and display at. */
+/** Round a nutrient set to 1dp — for display. What a diary row stores is
+ *  `storedNutrients`. */
 export function roundNutrients(n: Nutrients): Nutrients {
   return {
     kcal: round1(n.kcal),
@@ -137,7 +138,42 @@ export function clampMacroG(n: number, max: number = MAX_MACRO_G): number {
   return round1(Math.min(n, max));
 }
 
+/** The most one diary row can hold, in kcal. */
+export const MAX_LOGGED_KCAL = 10000;
+
+/** Nothing edible beats pure fat, at about 900 kcal per 100 g. */
+export const MAX_KCAL_PER_100G = 900;
+
+/**
+ * A portion's nutrients as a diary row keeps them: in range, but not rounded
+ * to what's shown. Changing a row's grams rescales what's stored, so rounding
+ * here would be permanent — 200 g mistyped as 2 g and corrected would come
+ * back with its small macros gone.
+ */
+export function storedNutrients(n: Nutrients): Nutrients {
+  const keep = (v: number, max: number) =>
+    Number.isFinite(v) && v > 0 ? roundN(Math.min(v, max), 6) : 0;
+  return {
+    kcal: keep(n.kcal, MAX_LOGGED_KCAL),
+    proteinG: keep(n.proteinG, MAX_MACRO_G),
+    carbsG: keep(n.carbsG, MAX_MACRO_G),
+    fatG: keep(n.fatG, MAX_MACRO_G),
+  };
+}
+
+/**
+ * Whether a food database's per-100 g energy is believable. Zero is a real
+ * answer (water, black coffee, diet drinks), but only for a food whose macros
+ * carry no energy either: with them, it's a figure someone left out.
+ */
+export function plausiblePer100g(n: Nutrients): boolean {
+  if (!Number.isFinite(n.kcal) || n.kcal < 0 || n.kcal > MAX_KCAL_PER_100G) {
+    return false;
+  }
+  return n.kcal > 0 || 4 * n.proteinG + 4 * n.carbsG + 9 * n.fatG < 10;
+}
+
 /** `clampMacroG` for a text input: blank or unparseable → 0. */
 export function parseMacroInput(s: string): number {
-  return clampMacroG(parseFloat(s));
+  return clampMacroG(parseNumber(s) ?? 0);
 }

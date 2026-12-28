@@ -5,37 +5,52 @@
 // because actions cap their body at 1 MB, and the client wants to be able to
 // abort a read when the dialog closes.
 
-import { NextResponse } from "next/server";
-
+import {
+  aiLimitReached,
+  apiUserId,
+  privateJson,
+  signedOut,
+} from "@/lib/api-route";
 import { readLabel } from "@/lib/ai-label";
-import { requireUserId } from "@/lib/session";
+import { takeQuota } from "@/lib/quota";
+
+const PHOTO_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const MAX_PHOTO_BYTES = 4 * 1024 * 1024;
 
 export async function POST(req: Request) {
-  await requireUserId();
+  const userId = await apiUserId();
+  if (!userId) return signedOut();
 
-  const mediaType = req.headers.get("content-type") ?? "";
-  const image = new Uint8Array(await req.arrayBuffer());
-  if (!mediaType.startsWith("image/") || image.length === 0) {
-    return NextResponse.json({ error: "Send a photo." }, { status: 400 });
+  // Checked before the body is read: the client sends a small JPEG.
+  const mediaType = (req.headers.get("content-type") ?? "").split(";")[0].trim();
+  if (!PHOTO_TYPES.has(mediaType)) {
+    return privateJson({ error: "Send a photo." }, 400);
   }
+  const tooBig = () => privateJson({ error: "That photo is too big." }, 413);
+  if (Number(req.headers.get("content-length")) > MAX_PHOTO_BYTES) return tooBig();
+  const image = new Uint8Array(await req.arrayBuffer());
+  if (image.length === 0) return privateJson({ error: "Send a photo." }, 400);
+  if (image.length > MAX_PHOTO_BYTES) return tooBig();
+
+  if (!(await takeQuota(userId, "ai"))) return aiLimitReached();
 
   try {
-    const draft = await readLabel(image, mediaType);
+    const draft = await readLabel(image, mediaType, req.signal);
     if (!draft) {
-      return NextResponse.json(
+      return privateJson(
         {
           error:
             "Couldn't find a nutrition label in that photo. Get closer, with the whole table in view.",
         },
-        { status: 422 }
+        422
       );
     }
-    return NextResponse.json({ draft });
+    return privateJson({ draft });
   } catch (err) {
     console.error("[foods/label] failed", err);
-    return NextResponse.json(
+    return privateJson(
       { error: "Couldn't read the label. Please try again." },
-      { status: 502 }
+      502
     );
   }
 }

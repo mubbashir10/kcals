@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Suspense, ViewTransition } from "react";
 import { Bricolage_Grotesque, Figtree, Geist_Mono } from "next/font/google";
 import "./globals.css";
@@ -13,6 +13,7 @@ import { NativeBridge } from "@/components/native/native-bridge";
 import { AppUpdate } from "@/components/native/app-update";
 import { GetAppBanner } from "@/components/get-app-banner";
 import { TimezoneSync } from "@/components/timezone-sync";
+import { Toaster } from "@/components/toaster";
 import { getSiteUrl } from "@/lib/site";
 
 // Text: a friendly geometric sans that stays clear at the small sizes the
@@ -92,7 +93,7 @@ export const metadata: Metadata = {
   },
 };
 
-export const viewport = {
+export const viewport: Viewport = {
   themeColor: [
     // The theme's --background in each mode (see globals.css).
     { media: "(prefers-color-scheme: light)", color: "#f5f4fb" },
@@ -100,8 +101,9 @@ export const viewport = {
   ],
   width: "device-width",
   initialScale: 1,
-  // Prevents accidental pinch-zoom on input focus on iOS — feels app-like.
-  viewportFit: "cover" as const,
+  // Lets the page draw under the notch and home indicator; the safe-area
+  // padding in globals.css keeps content clear of them.
+  viewportFit: "cover",
 };
 
 export default function RootLayout({
@@ -147,6 +149,7 @@ export default function RootLayout({
         <GetAppBanner />
         <AppUpdate />
         <TimezoneSync />
+        <Toaster />
       </body>
     </html>
   );

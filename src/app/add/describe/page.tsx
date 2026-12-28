@@ -1,3 +1,5 @@
+import type { Metadata } from "next";
+
 import { listMealsOnDay } from "@/app/actions/meals";
 import {
   autoMealNameInTz,
@@ -8,6 +10,8 @@ import {
 import { requireProfile } from "@/lib/session";
 
 import { DescribeClient } from "./describe-client";
+
+export const metadata: Metadata = { title: "Describe a meal" };
 
 export const dynamic = "force-dynamic";
 

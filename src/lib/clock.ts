@@ -2,17 +2,41 @@
 // Anything that needs the DB (e.g. resolving the user's stored tz) lives in
 // `clock.server.ts` instead.
 
-// Build a Date that represents 00:00 *local* time in `tz`, expressed as the
+// Calendar arithmetic on day keys, in UTC so no clock change can skip a day.
+export function shiftDayKey(dayKey: string, deltaDays: number): string {
+  const { year, month, day } = parseDayKey(dayKey);
+  return new Date(Date.UTC(year, month - 1, day + deltaDays))
+    .toISOString()
+    .slice(0, 10);
+}
+
+// True for a timezone this runtime can actually format in. The stored zone
+// drives every date in the app, so a name that merely looks right would make
+// each page that reads it throw.
+export function isTimeZone(tz: unknown): tz is string {
+  if (typeof tz !== "string" || tz.length === 0 || tz.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// 00:00 *local* time in `tz` on the calendar day containing `ref`, as the
 // equivalent UTC instant. Used to filter "today's" rows from the DB, where
-// loggedAt is stored as UTC. We pick the local Y/M/D using Intl, then offset
-// by the timezone's UTC offset at that moment.
+// loggedAt is stored as UTC.
 export function startOfDayInTz(tz: string, ref: Date = new Date()): Date {
-  const { year, month, day } = getDateParts(ref, tz);
-  // Construct the UTC midnight for that local Y/M/D, then back out the offset
-  // between UTC and tz at that instant to get the true UTC equivalent.
-  const utcMidnight = Date.UTC(year, month - 1, day);
-  const offsetMs = tzOffsetMs(new Date(utcMidnight), tz);
-  return new Date(utcMidnight - offsetMs);
+  return startOfDayForDayKey(tz, dayKeyInTz(tz, ref));
+}
+
+// The half-open [start, end) range covering `dayKey` in `tz`. The end is the
+// next day's own start, not start + 24h: a clock-change day is 23 or 25 hours.
+export function dayRange(tz: string, dayKey: string): { start: Date; end: Date } {
+  return {
+    start: startOfDayForDayKey(tz, dayKey),
+    end: startOfDayForDayKey(tz, shiftDayKey(dayKey, 1)),
+  };
 }
 
 // Hour-of-day (0–23) at `date` in the given timezone.
@@ -31,7 +55,12 @@ export function dayKeyInTz(tz: string, ref: Date = new Date()): string {
 // value like "2026-5-1" can't resolve to different days under different
 // timezones. Everything else here assumes an already-valid key.
 export function isDayKey(value: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  // A well-formed but impossible date ("2026-11-31") rolls over to another day.
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value);
 }
 
 // Parse a "YYYY-MM-DD" key into its parts. Throws on malformed input.
@@ -59,24 +88,19 @@ export function instantWithinDayInTz(
   dayKey: string,
   ref: Date = new Date()
 ): Date {
-  const { year, month, day } = parseDayKey(dayKey);
   const { hour, minute } = getDateParts(ref, tz);
-  const asUtc = Date.UTC(year, month - 1, day, hour, minute);
-  const offset = tzOffsetMs(new Date(asUtc), tz);
-  return new Date(asUtc - offset);
+  return localToUtc(tz, dayKey, hour, minute);
 }
 
-// UTC instant of 00:00 local time in `tz` for the calendar day `dayKey`. Noon
-// UTC is safely inside the day for every IANA tz, so it's a stable reference.
+// UTC instant of 00:00 local time in `tz` for the calendar day `dayKey`.
 export function startOfDayForDayKey(tz: string, dayKey: string): Date {
-  const { year, month, day } = parseDayKey(dayKey);
-  return startOfDayInTz(tz, new Date(Date.UTC(year, month - 1, day, 12)));
+  return localToUtc(tz, dayKey, 0, 0);
 }
 
 // Day key → local Date at 00:00 (local-time, not tz-aware). Use this for
 // chart x-axis math and "is same calendar day" comparisons; for absolute
 // instants in a specific tz use `startOfDayInTz` instead. For day-key
-// arithmetic that must survive DST, use `shiftDayKey` from `calendar-build.ts`.
+// arithmetic use `shiftDayKey`.
 export function dayKeyToLocalDate(key: string): Date {
   const { year, month, day } = parseDayKey(key);
   return new Date(year, month - 1, day);
@@ -113,8 +137,6 @@ export function yearInTz(date: Date, tz: string): number {
   return getDateParts(date, tz).year;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /**
  * How a logged entry's date reads in a history list: "Today", "Yesterday", the
  * weekday name within the past week, then a short date. The year is appended
@@ -130,14 +152,11 @@ export function formatRelativeDateInTz(
   opts: { weekday?: boolean } = {}
 ): string {
   const now = new Date();
-  const startToday = startOfDayInTz(tz, now);
-  if (date >= startToday) return "Today";
-  if (date >= new Date(startToday.getTime() - DAY_MS)) return "Yesterday";
-
-  const daysAgo = Math.floor(
-    (startToday.getTime() - date.getTime()) / DAY_MS
-  );
-  if (daysAgo < 7) return weekdayFormatter(tz).format(date);
+  const dayKey = dayKeyInTz(tz, date);
+  const todayKey = dayKeyInTz(tz, now);
+  if (dayKey >= todayKey) return "Today";
+  if (dayKey === shiftDayKey(todayKey, -1)) return "Yesterday";
+  if (dayKey > shiftDayKey(todayKey, -7)) return weekdayFormatter(tz).format(date);
 
   const sameYear = yearInTz(date, tz) === yearInTz(now, tz);
   return datedFormatter(tz, !!opts.weekday, sameYear).format(date);
@@ -180,10 +199,9 @@ function datedFormatter(
   );
 }
 
-/** A dayKey's noon-UTC instant — lands on the right calendar day in any tz. */
-export function dayKeyToNoonUtc(dayKey: string): Date {
-  const { year, month, day } = parseDayKey(dayKey);
-  return new Date(Date.UTC(year, month - 1, day, 12));
+/** Noon local time on `dayKey` — for formatting a day key as a date in `tz`. */
+export function noonOnDayInTz(tz: string, dayKey: string): Date {
+  return localToUtc(tz, dayKey, 12, 0);
 }
 
 export function greetingInTz(tz: string, ref: Date = new Date()): string {
@@ -215,13 +233,10 @@ export function instantOnDayInTz(
   dayKey: string,
   hhmm: string
 ): Date {
-  const { year, month, day } = parseDayKey(dayKey);
   const [hStr, mStr] = hhmm.split(":");
   const hour = Math.max(0, Math.min(23, parseInt(hStr ?? "0", 10) || 0));
   const minute = Math.max(0, Math.min(59, parseInt(mStr ?? "0", 10) || 0));
-  const asUtc = Date.UTC(year, month - 1, day, hour, minute);
-  const offset = tzOffsetMs(new Date(asUtc), tz);
-  return new Date(asUtc - offset);
+  return localToUtc(tz, dayKey, hour, minute);
 }
 
 // Given a reference date (whose calendar day in `tz` we want to keep) and an
@@ -290,4 +305,24 @@ function tzOffsetMs(date: Date, tz: string): number {
   // Floor to the minute on the actual instant so subtraction is clean.
   const actual = Math.floor(date.getTime() / 60000) * 60000;
   return asIfUtc - actual;
+}
+
+// The instant when clocks in `tz` read `hour:minute` on `dayKey`.
+//
+// The offset has to be the one in force at that instant, which isn't known
+// until it's been found — so try the offsets on either side of it and keep the
+// one that reads back as the time asked for. A time the clocks skip (spring
+// forward, which in some zones happens at midnight) has no such instant; the
+// later candidate is the first moment after the gap, or as near as makes no
+// difference, and is always on the right day.
+function localToUtc(tz: string, dayKey: string, hour: number, minute: number): Date {
+  const { year, month, day } = parseDayKey(dayKey);
+  const asUtc = Date.UTC(year, month - 1, day, hour, minute);
+  const first = asUtc - tzOffsetMs(new Date(asUtc), tz);
+  const second = asUtc - tzOffsetMs(new Date(first), tz);
+  if (first === second) return new Date(first);
+  const readsBack = [first, second].filter(
+    (ms) => ms + tzOffsetMs(new Date(ms), tz) === asUtc
+  );
+  return new Date(readsBack.length ? Math.min(...readsBack) : Math.max(first, second));
 }

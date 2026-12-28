@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { ArrowLeft, Apple } from "lucide-react";
 
 import { AppLink } from "@/components/app-link";
@@ -8,6 +9,8 @@ import { FoodsList } from "@/app/foods/foods-list";
 import { type CustomFoodListItemData } from "@/components/custom-food-list-item";
 import { db } from "@/lib/db";
 import { requireProfile } from "@/lib/session";
+
+export const metadata: Metadata = { title: "My foods" };
 
 export const dynamic = "force-dynamic";
 
@@ -54,16 +57,16 @@ export default async function FoodsPage() {
           >
             <ArrowLeft className="h-4 w-4" />
           </AppLink>
-          <span className="text-sm font-semibold tracking-tight">My foods</span>
+          <h1 className="text-sm font-semibold tracking-tight">My foods</h1>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-6 py-8">
         {rows.length === 0 ? (
           <Card className="rounded-2xl border-dashed border-border/60 bg-card/40 px-6 py-16 text-center shadow-none">
-            <Apple className="mx-auto h-6 w-6 text-muted-foreground/50" />
+            <Apple className="mx-auto h-6 w-6 text-muted-foreground" />
             <p className="mt-4 text-sm text-muted-foreground">No foods yet.</p>
-            <p className="mt-1 text-xs text-muted-foreground/70">
+            <p className="mt-1 text-xs text-muted-foreground">
               Foods you save as custom — or accept from an AI estimate when
               searching — show up here, ready to add to any meal.
             </p>

@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, useSyncExternalStore, useTransition } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Activity, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { kcalsNative } from "@/lib/native";
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import { useNativeReady } from "@/lib/use-native";
 import { setHealthSync } from "@/app/actions/health";
@@ -17,7 +18,7 @@ export function HealthConnectSettings({ enabled: initialEnabled }: { enabled: bo
   const native = useNativeReady();
   const [enabled, setEnabled] = useState(initialEnabled);
   const [syncing, setSyncing] = useState(false);
-  const [, startTransition] = useTransition();
+  const [, save] = useSave();
   const spinnerTimeout = useRef<number | undefined>(undefined);
 
   // Whether the native sync interface is present (v1.6+ APK). Derived from a
@@ -66,16 +67,11 @@ export function HealthConnectSettings({ enabled: initialEnabled }: { enabled: bo
     const next = !enabled;
     setEnabled(next); // optimistic — feels instant
     if (!next) stopSpinner();
-    startTransition(async () => {
-      try {
-        await setHealthSync(next);
-      } catch {
-        setEnabled(!next); // server never heard us — don't lie about the state
-        return;
-      }
+    save(() => setHealthSync(next), {
       // Only after the server knows: the shell asks it before reading, so a
       // sync fired any earlier would see the old value.
-      if (next) runSync(true);
+      onSuccess: () => next && runSync(true),
+      onError: () => setEnabled(!next),
     });
   };
 
@@ -121,7 +117,7 @@ export function HealthConnectSettings({ enabled: initialEnabled }: { enabled: bo
         </div>
       </div>
 
-      <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground/80">
+      <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
         {enabled ? (
           <>
             Steps and active calories — de-duped across trackers — sync in each
@@ -135,7 +131,8 @@ export function HealthConnectSettings({ enabled: initialEnabled }: { enabled: bo
           <>
             Off — the app won&apos;t read or write Health Connect, or ask for
             permission. Log your activity and weight by hand instead. Turning
-            it back on re-syncs everything.
+            it back on picks up the last week of activity and any weigh-ins
+            you missed.
           </>
         )}
       </p>

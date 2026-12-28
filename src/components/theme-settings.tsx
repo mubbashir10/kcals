@@ -21,7 +21,7 @@ export function ThemeSettings() {
         <SunMoon className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="text-sm font-medium">Appearance</span>
       </div>
-      <div className="flex w-full gap-1">
+      <div role="group" aria-label="Appearance" className="flex w-full gap-1">
         {OPTIONS.map(({ value, label, Icon }) => {
           const active = theme === value;
           return (
@@ -33,7 +33,7 @@ export function ThemeSettings() {
               className={cn(
                 "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-[11px] font-medium transition-all",
                 active
-                  ? "bg-grad-primary text-primary-foreground shadow-glow"
+                  ? "bg-grad-primary text-white shadow-glow"
                   : "bg-muted text-muted-foreground hover:text-foreground"
               )}
             >
@@ -43,7 +43,7 @@ export function ThemeSettings() {
           );
         })}
       </div>
-      <p className="mt-2 text-[11px] text-muted-foreground/70">
+      <p className="mt-2 text-[11px] text-muted-foreground">
         System follows your device&apos;s light or dark setting.
       </p>
     </div>

@@ -48,15 +48,16 @@ export type PushPayload = {
 
 // Send a notification to every device the user has registered. Prunes tokens
 // FCM reports as dead so the table stays clean. Never throws — logs and moves
-// on, because a failed push must never break the action that triggered it.
+// on, because a failed push must never break the action that triggered it. The
+// credential is read inside the try too: a malformed one throws.
 export async function sendPush(
   userId: string,
   payload: PushPayload
 ): Promise<void> {
-  const app = adminApp();
-  if (!app) return;
-
   try {
+    const app = adminApp();
+    if (!app) return;
+
     const rows = await db.pushToken.findMany({
       where: { userId },
       select: { token: true },

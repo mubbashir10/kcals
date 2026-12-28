@@ -1,17 +1,19 @@
-import { ArrowLeft, ChefHat, Plus } from "lucide-react";
+import type { Metadata } from "next";
+import { ArrowLeft, ChefHat } from "lucide-react";
 
 import { AppLink } from "@/components/app-link";
 import { Card } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { NewRecipeButton } from "@/app/recipes/new-recipe-button";
 import { RecipesList } from "@/app/recipes/recipes-list";
 import { type RecipeListItemData } from "@/components/recipe-list-item";
-import { createBlankRecipe } from "@/app/actions/recipes";
 import { db } from "@/lib/db";
 import { friendRecipesOf } from "@/lib/friends";
 import { computeRecipeTotals } from "@/lib/recipe-totals";
 import { requireProfile } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = { title: "Recipes" };
 
 export default async function RecipesPage() {
   const { userId } = await requireProfile();
@@ -71,34 +73,28 @@ export default async function RecipesPage() {
           >
             <ArrowLeft className="h-4 w-4" />
           </AppLink>
-          <span className="text-sm font-semibold tracking-tight">Recipes</span>
-          <form action={createBlankRecipe} className="ml-auto">
-            <Button type="submit" className="rounded-full">
-              <Plus className="h-3 w-3" />
-              New recipe
-            </Button>
-          </form>
+          <h1 className="text-sm font-semibold tracking-tight">Recipes</h1>
+          <div className="ml-auto">
+            <NewRecipeButton />
+          </div>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-6 py-8">
         {rows.length === 0 && friendRows.length === 0 ? (
           <Card className="rounded-2xl border-dashed border-border/60 bg-card/40 px-6 py-16 text-center shadow-none">
-            <ChefHat className="mx-auto h-6 w-6 text-muted-foreground/50" />
+            <ChefHat className="mx-auto h-6 w-6 text-muted-foreground" />
             <p className="mt-4 text-sm text-muted-foreground">
               No recipes yet.
             </p>
-            <p className="mt-1 text-xs text-muted-foreground/70">
+            <p className="mt-1 text-xs text-muted-foreground">
               Build one from individual foods — kheer, chicken tikka, your
               go-to breakfast bowl — and log a portion of it whenever you eat
               it.
             </p>
-            <form action={createBlankRecipe} className="mt-5">
-              <Button type="submit" size="lg" className="rounded-full">
-                <Plus className="h-3.5 w-3.5" />
-                New recipe
-              </Button>
-            </form>
+            <div className="mt-5">
+              <NewRecipeButton size="lg" />
+            </div>
           </Card>
         ) : (
           <RecipesList recipes={rows} friendRecipes={friendRows} />

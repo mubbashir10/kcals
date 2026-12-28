@@ -2,21 +2,16 @@ import {
   Apple,
   CalendarRange,
   ChefHat,
-  Check,
-  LogOut,
-  Monitor,
-  Moon,
   Settings,
-  Sun,
   Target,
   User,
   UserCircle,
   Users,
 } from "lucide-react";
 
-import { signOutAction } from "@/app/actions/auth";
 import { getSession } from "@/lib/session";
 import { AppLink } from "@/components/app-link";
+import { SignOutButton } from "@/components/sign-out-button";
 import {
   Avatar,
   AvatarFallback,
@@ -178,24 +173,7 @@ export async function UserMenu() {
           <>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>
-              <form action={signOutAction}>
-                <DropdownMenuItem
-                  variant="destructive"
-                  // The render target is a real <button type="submit"> so
-                  // the form action fires — tell Base UI to skip its own
-                  // button behavior layering.
-                  nativeButton
-                  render={
-                    <button
-                      type="submit"
-                      className="w-full cursor-pointer rounded-lg text-sm"
-                    />
-                  }
-                >
-                  <LogOut className="mr-2 h-3.5 w-3.5 opacity-70" />
-                  Sign out
-                </DropdownMenuItem>
-              </form>
+              <SignOutButton />
             </DropdownMenuGroup>
           </>
         )}
@@ -203,5 +181,3 @@ export async function UserMenu() {
     </DropdownMenu>
   );
 }
-
-export { Check, Monitor, Moon, Sun };

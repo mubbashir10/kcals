@@ -15,12 +15,14 @@ export function DayMealList<M extends MealCardData>({
 }) {
   return (
     <div className="space-y-3">
-      {items.map((item) =>
+      {items.map((item, i) =>
         item.kind === "real" ? (
           <MealCard key={`m-${item.meal.id}`} meal={item.meal} timezone={timezone} />
         ) : (
           <PlaceholderMealCard
-            key={`p-${item.placeholder.name}-${item.placeholder.timeHhmm}`}
+            // Two default meals can share a name and time, so those alone
+            // aren't unique.
+            key={`p-${i}-${item.placeholder.name}-${item.placeholder.timeHhmm}`}
             name={item.placeholder.name}
             timeHhmm={item.placeholder.timeHhmm}
             timeLabel={formatTimeInTz(item.placeholder.loggedAt, timezone)}

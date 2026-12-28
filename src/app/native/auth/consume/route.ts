@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { encode } from "next-auth/jwt";
 
 import { db } from "@/lib/db";
+import { safePath } from "@/lib/safe-path";
 
 // Reached inside the native WebView (the bridge navigates here on the
 // kcals://auth-callback deep link, adding the secret verifier it kept). We
@@ -42,7 +43,7 @@ export async function GET(req: NextRequest) {
 
   // Auth.js prefixes the cookie with __Secure- and sets `secure` on HTTPS. The
   // prefix is also the JWT encryption salt, so it must match exactly for
-  // auth()/middleware to decode. Force secure in production (kcals.app is
+  // auth() and src/proxy.ts to decode. Force secure in production (kcals.app is
   // always HTTPS) so a proxy that drops x-forwarded-proto can't pick the wrong
   // name and lock the user into a sign-in loop.
   const secureCookies =
@@ -69,9 +70,7 @@ export async function GET(req: NextRequest) {
   });
 
   // Return to the intended destination (same-origin path only), default home.
-  const fromParam = req.nextUrl.searchParams.get("from") ?? "";
-  const dest =
-    fromParam.startsWith("/") && !fromParam.startsWith("//") ? fromParam : "/";
+  const dest = safePath(req.nextUrl.searchParams.get("from"));
 
   const res = NextResponse.redirect(new URL(dest, origin));
   res.cookies.set(cookieName, token, {

@@ -13,7 +13,8 @@ import {
 } from "recharts";
 
 import { displayWeight, type Units } from "@/lib/bmr";
-import { formatShortDateInTz } from "@/lib/clock";
+import { dayKeyInTz, formatShortDateInTz } from "@/lib/clock";
+import { cn } from "@/lib/utils";
 import type { WeightPoint } from "@/lib/weight-trend";
 
 type Props = {
@@ -47,7 +48,6 @@ type Row = {
   trend: number | null;
   expected: number | null;
 };
-type SeriesKey = "scale" | "trend" | "expected";
 
 // `null` days marks the whole-range chip; finite values are day spans.
 const PRESETS: { label: string; days: number | null }[] = [
@@ -59,26 +59,33 @@ const PRESETS: { label: string; days: number | null }[] = [
 ];
 
 export function WeightChart({ scale, trend, expected, units, timezone }: Props) {
-  // Merge all three series onto one sorted time axis. Same ms → same row, so
-  // the trend/expected for a day line up with that day's scale reading.
+  // Merge all three series onto one sorted time axis. Every weigh-in is a row;
+  // the per-day series join that day's last one, so pointing at a dot shows all
+  // three, and a day nobody stepped on the scale gets a row of its own.
   const data = useMemo<Row[]>(() => {
-    const byTime = new Map<number, Row>();
-    const put = (pts: WeightPoint[] | undefined, key: SeriesKey) => {
-      if (!pts) return;
+    const rows: Row[] = [];
+    const lastOfDay = new Map<string, Row>();
+    const add = (p: WeightPoint): Row => {
+      const t = new Date(p.date).getTime();
+      const row = { t, scale: null, trend: null, expected: null };
+      rows.push(row);
+      const key = dayKeyInTz(timezone, new Date(t));
+      const last = lastOfDay.get(key);
+      if (!last || last.t <= t) lastOfDay.set(key, row);
+      return row;
+    };
+    for (const p of scale) add(p).scale = p.weightKg;
+    const putDaily = (pts: WeightPoint[], key: "trend" | "expected") => {
       for (const p of pts) {
-        const t = new Date(p.date).getTime();
-        if (!Number.isFinite(t)) continue;
-        const row = byTime.get(t) ?? { t, scale: null, trend: null, expected: null };
+        const row = lastOfDay.get(dayKeyInTz(timezone, new Date(p.date))) ?? add(p);
         row[key] = p.weightKg;
-        byTime.set(t, row);
       }
     };
-    put(scale, "scale");
-    put(trend, "trend");
+    if (trend) putDaily(trend, "trend");
     // A lone expected anchor isn't a line — drop it.
-    if (expected && expected.length > 1) put(expected, "expected");
-    return [...byTime.values()].sort((a, b) => a.t - b.t);
-  }, [scale, trend, expected]);
+    if (expected && expected.length > 1) putDaily(expected, "expected");
+    return rows.sort((a, b) => a.t - b.t);
+  }, [scale, trend, expected, timezone]);
 
   // Visible window as [startIndex, endIndex] into `data`; the Brush owns it and
   // presets jump it. The label of the last-applied preset (or null after a
@@ -153,6 +160,16 @@ export function WeightChart({ scale, trend, expected, units, timezone }: Props) 
       year: fullSpanDays > 300 ? "numeric" : undefined,
     });
 
+  // What the lines show, for someone who can't see them.
+  const line = data.slice(start, end + 1).flatMap((r) => r.trend ?? r.scale ?? []);
+  const say = (kg: number) => {
+    const w = displayWeight(kg, units);
+    return `${w.value} ${w.unit}`;
+  };
+  const summary = `Weight from ${fmtFull(data[start].t)} to ${fmtFull(data[end].t)}${
+    line.length > 0 ? `: ${say(line[0])} to ${say(line[line.length - 1])}` : ""
+  }`;
+
   return (
     <div className="rounded-2xl border border-border/60 bg-card p-4 shadow-card">
       <div className="mb-3 flex items-center justify-between gap-3">
@@ -175,12 +192,12 @@ export function WeightChart({ scale, trend, expected, units, timezone }: Props) 
                 type="button"
                 onClick={() => applyPreset(p.label, p.days)}
                 aria-pressed={active}
-                className={
-                  "rounded-md px-2 py-1 text-[11px] font-medium tabular-nums transition-colors " +
-                  (active
+                className={cn(
+                  "rounded-md px-2.5 py-1.5 text-[11px] font-medium tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/40",
+                  active
                     ? "bg-foreground/10 text-foreground"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground")
-                }
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                )}
               >
                 {p.label}
               </button>
@@ -189,7 +206,11 @@ export function WeightChart({ scale, trend, expected, units, timezone }: Props) 
         </div>
       </div>
 
-      <div className="-mx-1 h-56 w-[calc(100%+0.5rem)] touch-pan-y select-none">
+      <div
+        role="group"
+        aria-label={summary}
+        className="-mx-1 h-56 w-[calc(100%+0.5rem)] touch-pan-y select-none"
+      >
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
             <CartesianGrid stroke={GRID_COLOR} vertical={false} />
@@ -256,6 +277,7 @@ export function WeightChart({ scale, trend, expected, units, timezone }: Props) 
 
             <Brush
               dataKey="t"
+              ariaLabel="Dates shown"
               height={28}
               travellerWidth={8}
               gap={1}

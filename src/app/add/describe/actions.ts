@@ -3,17 +3,16 @@
 import { revalidatePath } from "next/cache";
 import { after } from "next/server";
 
-import { upsertActivity } from "@/app/actions/activity";
-import { logWeight } from "@/app/actions/weight";
-import { statedActivity, type ActivityLogInput } from "@/lib/activity-log";
+import { activityLogFields, statedActivity } from "@/lib/activity-log";
 import { WEIGHT_MAX_KG, WEIGHT_MIN_KG } from "@/lib/bmr";
 import type { DayActivityInput } from "@/lib/daily-snapshot";
 import { db } from "@/lib/db";
+import type { Prisma } from "@/generated/prisma/client";
 import {
   autoMealNameInTz,
   dayKeyInTz,
+  instantWithinDayInTz,
   isDayKey,
-  isFutureDayKey,
   isHhmm,
   timeInputValueInTz,
 } from "@/lib/clock";
@@ -25,14 +24,16 @@ import {
   MAX_PARSED_MEALS,
   MAX_PARSED_RECIPES,
 } from "@/lib/ai-meal";
-import { titleCase } from "@/lib/food-format";
-import { resolveMealOnDay } from "@/lib/meal-target";
+import { cleanLine, titleCase } from "@/lib/food-format";
 import {
-  clampMacroG,
-  MAX_MACRO_G,
+  assertLoggableDay,
+  cleanMealName,
+  resolveMealOnDay,
+} from "@/lib/meal-target";
+import {
   MAX_PORTION_GRAMS,
-  roundNutrients,
   scaleFrom100g,
+  storedNutrients,
 } from "@/lib/nutrition";
 import { ownedRecipeIds } from "@/lib/recipe-link";
 import {
@@ -42,6 +43,7 @@ import {
 import { requireUserId } from "@/lib/session";
 import { revalidateDiary } from "@/lib/revalidate";
 import { persistableFdcId, round1 } from "@/lib/utils";
+import { syncProfileWeightToLatest } from "@/lib/weight";
 import type { DescribedItem, LogDescribedInput } from "./types";
 
 /**
@@ -57,8 +59,8 @@ import type { DescribedItem, LogDescribedInput } from "./types";
  * Nutrients are recomputed here from `per100g × grams`. The client's
  * displayed kcal never reaches the database.
  *
- * The weight and the recipes are checked before anything is written, so a
- * bad one can't leave the meals saved and the retry doubling them.
+ * The meals, recipes, weight and activity are one transaction, so a failure
+ * part-way can't leave the meals saved and the retry doubling them.
  *
  * Any food the user picked themselves is remembered for next time (see
  * lib/food-memory.ts), last and best-effort.
@@ -73,7 +75,7 @@ export async function logDescribedMeals(
     typeof input.dayKey === "string" && isDayKey(input.dayKey)
       ? input.dayKey
       : dayKeyInTz(tz);
-  if (isFutureDayKey(tz, dayKey)) throw new Error("Cannot log a future date");
+  assertLoggableDay(tz, dayKey);
 
   const weightKg = input.weightKg ?? null;
   if (
@@ -118,7 +120,7 @@ export async function logDescribedMeals(
         ingredient: validateRecipeIngredient({
           fdcId: item.fdcId,
           name: foodNameOf(item),
-          brand: item.brand?.slice(0, 120) ?? null,
+          brand: item.brand,
           per100Kcal: item.per100g.kcal,
           per100ProteinG: item.per100g.proteinG,
           per100CarbsG: item.per100g.carbsG,
@@ -161,7 +163,7 @@ export async function logDescribedMeals(
   // One transaction for the whole dump: a half-written breakfast is worse
   // than a failed one, and the retry is a single tap.
   const recipeIds: number[] = [];
-  if (groups.length > 0 || recipes.length > 0) await db.$transaction(async (tx) => {
+  await db.$transaction(async (tx) => {
     // Stamped in order so foods keep the sequence they were described in.
     // Which day a food belongs to comes from its meal, never from this
     // (see lib/food-day.ts), so "now" is safe on a backfilled day.
@@ -174,7 +176,7 @@ export async function logDescribedMeals(
         mealId = meal.mealId;
       } else {
         const name =
-          meal.name?.trim().slice(0, 60) || autoMealNameInTz(new Date(), tz);
+          cleanMealName(meal.name) || autoMealNameInTz(new Date(), tz);
         const resolved = await resolveMealOnDay(tx, {
           userId,
           tz,
@@ -197,7 +199,6 @@ export async function logDescribedMeals(
             MAX_PORTION_GRAMS,
             Math.max(0, round1(Number(item.grams) || 0))
           );
-          const scaled = roundNutrients(scaleFrom100g(item.per100g, grams));
 
           return {
             mealId,
@@ -209,12 +210,9 @@ export async function logDescribedMeals(
                 ? item.recipeId
                 : null,
             name,
-            brand: item.brand?.trim().slice(0, 120) || null,
+            brand: cleanLine(item.brand, 120) || null,
             grams,
-            kcal: clampMacroG(scaled.kcal, MAX_MACRO_G * 10),
-            proteinG: clampMacroG(scaled.proteinG),
-            carbsG: clampMacroG(scaled.carbsG),
-            fatG: clampMacroG(scaled.fatG),
+            ...storedNutrients(scaleFrom100g(item.per100g, grams)),
             loggedAt: new Date(stamp++),
           };
         })
@@ -241,19 +239,28 @@ export async function logDescribedMeals(
       });
       recipeIds.push(id);
     }
+
+    if (weightKg != null) {
+      await tx.weightLog.create({
+        data: {
+          userId,
+          weightKg: round1(weightKg),
+          loggedAt: instantWithinDayInTz(tz, dayKey),
+        },
+      });
+    }
+    if (input.activity) {
+      await saveStatedActivity(tx, userId, tz, dayKey, input.activity);
+    }
   });
 
-  // Through the same actions the weight and activity cards use, so the
-  // profile's current weight and the day's burn update exactly as they do
-  // there.
-  // Independent of each other, so side by side.
-  await Promise.all([
-    weightKg != null && logWeight(weightKg, dayKey),
-    input.activity &&
-      withDaysOtherActivity(userId, dayKey, input.activity).then(
-        (activity) => activity && upsertActivity(dayKey, activity)
-      ),
-  ]);
+  // Saved by now, so nothing below may fail the action: the user would press
+  // Save again and log it all twice.
+  if (weightKg != null) {
+    await syncProfileWeightToLatest(userId).catch((err) =>
+      console.error("[describe] couldn't update the profile's weight", err)
+    );
+  }
 
   // After the response, and never fatal: the save is done, and a pick that
   // isn't remembered only costs the user a tap next time.
@@ -285,7 +292,7 @@ export async function logDescribedMeals(
     );
   }
 
-  revalidateDiary("/diary", "/add");
+  revalidateDiary("/diary", "/add", "/weight");
   if (recipeIds.length > 0) revalidatePath("/recipes");
   return { recipeIds };
 }
@@ -294,33 +301,59 @@ export async function logDescribedMeals(
  *  so the diary reads consistently, except a recipe's own name, whose
  *  capitalisation the user chose. Empty when there's no name at all. */
 function foodNameOf(item: DescribedItem): string {
-  const raw = item.name?.trim().slice(0, 200) ?? "";
+  const raw = cleanLine(item.name, 200);
   return raw && !item.verbatimName ? titleCase(raw) : raw;
 }
 
 /**
- * The stated figures laid over the day's existing ones. upsertActivity
- * replaces the whole day, so "lifted 45 min" alone would otherwise wipe the
- * steps already there. Null when nothing stated survives the range checks.
+ * Lay the stated figures over the day's existing ones. Writing them alone
+ * would wipe the rest: "lifted 45 min" mustn't cost the steps already there.
  */
-async function withDaysOtherActivity(
+async function saveStatedActivity(
+  tx: Prisma.TransactionClient,
   userId: string,
+  tz: string,
   dayKey: string,
-  stated: DayActivityInput
-): Promise<ActivityLogInput | null> {
-  const s = statedActivity(stated);
-  if (!s) return null;
+  input: DayActivityInput
+): Promise<void> {
+  const stated = statedActivity(input);
+  if (!stated) return;
 
-  const current = await db.activityLog.findUnique({
+  const profile = await tx.profile.findUnique({ where: { userId } });
+  if (!profile) return;
+  const current = await tx.activityLog.findUnique({
     where: { userId_dayKey: { userId, dayKey } },
-    select: { steps: true, liftingMin: true, cardioMin: true, activeKcal: true },
   });
-  return {
-    steps: s.steps ?? current?.steps,
-    liftingMin: s.liftingMin ?? current?.liftingMin,
-    cardioMin: s.cardioMin ?? current?.cardioMin,
-    activeKcal: s.activeKcal ?? current?.activeKcal,
+
+  // `manual` stops the watch's sync from rewriting the day (lib/health-sync.ts).
+  // When the watch is already sending this day's total, a stated workout is
+  // inside that total, so the day stays the watch's: fencing it off at noon
+  // would lose the afternoon. Only a stated total replaces the watch's.
+  const watchCounts =
+    profile.healthSync &&
+    current?.manual === false &&
+    current.activeKcal != null &&
+    stated.activeKcal == null;
+
+  const fields = {
+    ...activityLogFields(
+      profile,
+      {
+        steps: stated.steps ?? current?.steps,
+        liftingMin: stated.liftingMin ?? current?.liftingMin,
+        cardioMin: stated.cardioMin ?? current?.cardioMin,
+        activeKcal: stated.activeKcal ?? current?.activeKcal,
+      },
+      dayKey < dayKeyInTz(tz) ? current?.bmrKcal : null
+    ),
+    manual: !watchCounts,
+    source: watchCounts ? current.source : null,
   };
+  await tx.activityLog.upsert({
+    where: { userId_dayKey: { userId, dayKey } },
+    create: { userId, dayKey, ...fields },
+    update: fields,
+  });
 }
 
 /** Which of the named meals this user actually owns. */

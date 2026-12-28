@@ -1,36 +1,64 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# kcals
 
-## Getting Started
+A small calorie and macro tracker for a family: log food, weight and activity,
+see what's left for the day, and share progress with friends. It runs as a web
+app at [kcals.app](https://kcals.app), an Android app (see
+[`native/`](native/README.md)), and an MCP server that lets AI assistants log
+for you.
 
-First, run the development server:
+Next.js App Router, React, Prisma on Postgres (Neon), Auth.js with Google,
+Tailwind and Base UI. Food data comes from USDA, Open Food Facts, a curated
+local list and foods people add; Gemini fills the gaps.
+
+## Running it
+
+Needs Node 22 (see `.nvmrc`) and pnpm.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
+pnpm install
+cp .env.example .env.local   # then fill it in
 pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+**`.env.local` on the maintainer's machine points at the production database.**
+Anything saved in local dev is saved for real. To work on writes, use a local
+Postgres; the migrations reproduce production from empty:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+createdb kcals_dev
+export DATABASE_URL=postgresql://localhost/kcals_dev DATABASE_URL_UNPOOLED=postgresql://localhost/kcals_dev
+pnpm db:deploy && pnpm dev
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Changing the database
 
-## Learn More
+1. Edit `prisma/schema.prisma`.
+2. With the two variables above pointing at a local database, run
+   `pnpm db:migrate --name what_changed`. It refuses to run against a remote
+   one.
+3. Read the SQL it wrote, and commit it.
+4. **Before** the code that needs it is deployed, run `pnpm db:deploy` with the
+   production settings. The production build fails if this was missed.
 
-To learn more about Next.js, take a look at the following resources:
+## Checks
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+There's no test suite. Before pushing:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```bash
+npx tsc --noEmit
+pnpm lint
+pnpm build
+```
 
-## Deploy on Vercel
+Pushing to `main` deploys to production.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Where things are
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+| Path | What's there |
+| --- | --- |
+| `src/app` | Pages, server actions and API routes |
+| `src/lib` | The logic: energy maths (`tdee`, `goal`, `day-energy`), dates (`clock`), food search, health sync |
+| `src/lib/mcp`, `src/lib/oauth.ts` | The MCP server and the OAuth server in front of it |
+| `src/proxy.ts` | Sends signed-out visitors to sign-in; lists the public paths |
+| `prisma` | Schema and migrations |
+| `native` | The Android app |

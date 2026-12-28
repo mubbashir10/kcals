@@ -1,18 +1,20 @@
-// Per-day historical aggregates for the user. Powers /calories, /diary,
-// /calendar, and the day detail page.
+// Per-day historical aggregates for the user. Powers /calories, the projection
+// on /weight, and the assistant's get_history.
 //
 // Goal handling: goalType / goalPace / trackKcal live on Profile and are
-// NOT snapshotted per day (see daily-stats.ts). For each historical day we
+// NOT snapshotted per day (see day-energy.ts). For each historical day we
 // reuse the day's stored TDEE/BMR snapshot when present and fall back to a
 // freshly computed estimate from the current profile when not. The resulting
 // goal/macro targets are therefore "what today's settings would have meant
 // for that day" — accurate forward but not retroactive across goal changes.
 
 import { db } from "@/lib/db";
-import { dayKeyInTz } from "@/lib/clock";
+import { dayKeyInTz, shiftDayKey, startOfDayForDayKey } from "@/lib/clock";
 import {
   ACTIVITY_BURN_SELECT,
-  buildDailySnapshot,
+  ACTIVITY_INPUT_SELECT,
+  dayBurnColumns,
+  dayHasOwnActivity,
 } from "@/lib/daily-snapshot";
 import {
   FOOD_MEAL_DAY_SELECT,
@@ -53,8 +55,9 @@ export type DailyHistoryResult = {
   kcalOffset: number;
 };
 
-// Look back `sinceDays` from now. Defaults to ~1 year — chart + list want a
-// reasonable window without paging.
+// Today plus the `sinceDays` calendar days before it, whole days only. Defaults
+// to ~1 year — chart + list want a reasonable window without paging. Only days
+// with something logged appear.
 export async function loadDailyHistory(
   userId: string,
   sinceDays: number = 365,
@@ -64,7 +67,9 @@ export async function loadDailyHistory(
   if (!profile) return null;
 
   const tz = profile.timezone || "UTC";
-  const since = new Date(now.getTime() - sinceDays * 86400_000);
+  const todayKey = dayKeyInTz(tz, now);
+  const startKey = shiftDayKey(todayKey, -sinceDays);
+  const since = startOfDayForDayKey(tz, startKey);
 
   const [foods, activityLogs, weightLogs] = await Promise.all([
     db.food.findMany({
@@ -78,8 +83,8 @@ export async function loadDailyHistory(
       },
     }),
     db.activityLog.findMany({
-      where: { userId, loggedAt: { gte: since } },
-      select: { dayKey: true, ...ACTIVITY_BURN_SELECT },
+      where: { userId, dayKey: { gte: startKey } },
+      select: { dayKey: true, ...ACTIVITY_BURN_SELECT, ...ACTIVITY_INPUT_SELECT },
     }),
     db.weightLog.findMany({
       where: { userId, loggedAt: { gte: since } },
@@ -102,13 +107,7 @@ export async function loadDailyHistory(
     foodByDay.set(key, ex);
   }
 
-  // A day reads back exactly as it was stored, today included.
-  const tdeeByDay = new Map<string, { tdee: number; bmr: number }>();
-  for (const a of activityLogs) {
-    if (a.tdeeKcal != null && a.bmrKcal != null) {
-      tdeeByDay.set(a.dayKey, { tdee: a.tdeeKcal, bmr: a.bmrKcal });
-    }
-  }
+  const activityByDay = new Map(activityLogs.map((a) => [a.dayKey, a]));
 
   // Keep the latest weigh-in on each day (loggedAt asc above means later
   // entries overwrite earlier ones).
@@ -118,18 +117,16 @@ export async function loadDailyHistory(
     weightByDay.set(key, w.weightKg);
   }
 
-  // Fallback burn for any day without an ActivityLog snapshot — the typical
-  // day, which is what such a day was running on.
-  const fallback = buildDailySnapshot(profile, null).columns;
-
   const goal = resolveGoal(profile);
   // Profile-level settings bound once; the per-day call only takes the day's
   // own BMR/TDEE.
   const targetsForDay = dayTargetsFor(profile);
 
+  // Opening the app writes a row just to hold the day's burn, so a row alone
+  // isn't something logged.
   const allKeys = new Set<string>([
     ...foodByDay.keys(),
-    ...tdeeByDay.keys(),
+    ...activityLogs.filter(dayHasOwnActivity).map((a) => a.dayKey),
     ...weightByDay.keys(),
   ]);
 
@@ -142,11 +139,9 @@ export async function loadDailyHistory(
         : { kcal: 0, protein: 0, carbs: 0, fat: 0 };
       const foodCount = f?.count ?? 0;
 
-      const tdeeSnap = tdeeByDay.get(dayKey);
-      const targets = targetsForDay(
-        tdeeSnap?.bmr ?? fallback.bmrKcal,
-        tdeeSnap?.tdee ?? fallback.tdeeKcal
-      );
+      const activity = activityByDay.get(dayKey) ?? null;
+      const burn = dayBurnColumns(profile, activity, dayKey === todayKey);
+      const targets = targetsForDay(burn.bmrKcal, burn.tdeeKcal);
       const weightKg = weightByDay.get(dayKey) ?? null;
 
       return {
@@ -159,7 +154,7 @@ export async function loadDailyHistory(
         tdeeKcal: targets.tdeeKcal,
         weightKg,
         hasFood: !!f,
-        hasActivity: tdeeByDay.has(dayKey),
+        hasActivity: dayHasOwnActivity(activity),
         hasWeight: weightByDay.has(dayKey),
       };
     });

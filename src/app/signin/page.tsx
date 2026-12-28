@@ -1,9 +1,13 @@
+import type { Metadata } from "next";
 import { Flame, Target, Users } from "lucide-react";
 
 import { signIn } from "@/auth";
 import { Card } from "@/components/ui/card";
 import { Logo } from "@/components/logo";
+import { safePath } from "@/lib/safe-path";
 import { GoogleSignInButton } from "./google-sign-in-button";
+
+export const metadata: Metadata = { title: "Sign in" };
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +17,7 @@ export default async function SignInPage({
   searchParams: Promise<{ from?: string }>;
 }) {
   const sp = await searchParams;
-  const redirectTo = sp.from ?? "/";
+  const redirectTo = safePath(sp.from);
 
   return (
     <div className="relative flex flex-1 flex-col overflow-hidden">
@@ -58,7 +62,7 @@ export default async function SignInPage({
           </form>
         </Card>
 
-        <div className="mt-8 flex items-center gap-1.5 text-xs text-muted-foreground/70">
+        <div className="mt-8 flex items-center gap-1.5 text-xs text-muted-foreground">
           <FeaturePill icon={Flame} label="Track" />
           <Dot />
           <FeaturePill icon={Target} label="Goals" />
@@ -66,7 +70,7 @@ export default async function SignInPage({
           <FeaturePill icon={Users} label="Together" />
         </div>
 
-        <p className="mt-6 text-center text-[11px] text-muted-foreground/70">
+        <p className="mt-6 text-center text-[11px] text-muted-foreground">
           We only read your name and email — nothing else.
         </p>
 

@@ -6,8 +6,9 @@ import { after } from "next/server";
 
 import { db } from "@/lib/db";
 import { sendInviteEmail } from "@/lib/email";
-import { areFriends, normEmail } from "@/lib/friends";
+import { areFriends, normEmail, openInvitesBetween } from "@/lib/friends";
 import { sendPush } from "@/lib/push";
+import { takeQuota } from "@/lib/quota";
 import { requireUserId } from "@/lib/session";
 import { getSiteUrl } from "@/lib/site";
 import { auth } from "@/auth";
@@ -61,6 +62,14 @@ export async function sendFriendInvite(
     if (existing && (await areFriends(inviterId, existing.id))) {
       return { ok: false, error: "You're already friends with that person." };
     }
+  }
+
+  // Counted for a resend too: it's the emails that need the ceiling.
+  if (!(await takeQuota(inviterId, "invite"))) {
+    return {
+      ok: false,
+      error: "That's all the invites you can send today. Try again tomorrow.",
+    };
   }
 
   // Reuse a still-pending invite to the same email instead of stacking up.
@@ -182,7 +191,7 @@ export async function acceptFriendInvite(
   if (invite.email && (!acceptorEmail || invite.email !== acceptorEmail)) {
     return {
       ok: false,
-      error: `This invite is for ${invite.email}. Sign in with that account to accept.`,
+      error: "This invite was sent to a different email address. Sign in with that account to accept.",
       status: "wrong-account",
     };
   }
@@ -193,17 +202,39 @@ export async function acceptFriendInvite(
       ? [invite.inviterId, acceptorId]
       : [acceptorId, invite.inviterId];
 
-  await db.$transaction([
-    db.friendship.upsert({
+  const accepted = await db.$transaction(async (tx) => {
+    // Claim the invite first: a link works once, so of two people opening it
+    // together only one may win, and a cancelled one is gone.
+    const now = new Date();
+    const { count } = await tx.friendInvite.updateMany({
+      where: {
+        id: invite.id,
+        acceptedAt: null,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      data: { acceptedAt: now, acceptedById: acceptorId },
+    });
+    if (count === 0) return false;
+
+    await tx.friendship.upsert({
       where: { userAId_userBId: { userAId, userBId } },
       create: { userAId, userBId },
       update: {},
-    }),
-    db.friendInvite.update({
-      where: { id: invite.id },
-      data: { acceptedAt: new Date(), acceptedById: acceptorId },
-    }),
-  ]);
+    });
+    const inviter = await tx.user.findUnique({
+      where: { id: invite.inviterId },
+      select: { id: true, email: true },
+    });
+    if (inviter && acceptorEmail) {
+      await tx.friendInvite.deleteMany({
+        where: openInvitesBetween(inviter, { id: acceptorId, email: acceptorEmail }),
+      });
+    }
+    return true;
+  });
+  if (!accepted) {
+    return { ok: false, error: "This invite is no longer available." };
+  }
 
   revalidatePath("/");
   revalidatePath("/friends");
@@ -251,7 +282,16 @@ export async function removeFriend(friendUserId: string) {
   const userId = await requireUserId();
   const [userAId, userBId] =
     userId < friendUserId ? [userId, friendUserId] : [friendUserId, userId];
-  await db.friendship.deleteMany({ where: { userAId, userBId } });
+  const users = await db.user.findMany({
+    where: { id: { in: [userId, friendUserId] } },
+    select: { id: true, email: true },
+  });
+  await db.$transaction([
+    db.friendship.deleteMany({ where: { userAId, userBId } }),
+    ...(users.length === 2
+      ? [db.friendInvite.deleteMany({ where: openInvitesBetween(users[0], users[1]) })]
+      : []),
+  ]);
   revalidatePath("/");
   revalidatePath("/friends");
   revalidatePath(`/friends/${friendUserId}`);

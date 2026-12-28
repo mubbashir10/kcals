@@ -2,8 +2,11 @@
 // template route at /api/weight/template/route.ts (which writes the
 // same shape this reads).
 
-import { lbToKg } from "@/lib/bmr";
+import { lbToKg, WEIGHT_MAX_KG, WEIGHT_MIN_KG } from "@/lib/bmr";
+import { csvDataRows, parseCsvDate } from "@/lib/csv";
+import { parseNumber } from "@/lib/utils";
 
+/** `date` stays as written; the server resolves it in the user's timezone. */
 export type WeightCsvRow = { date: string; weightKg: number };
 
 export type ParseWeightCsvResult = {
@@ -14,57 +17,39 @@ export type ParseWeightCsvResult = {
 // Accepts:
 //   date,weight             (uses defaultUnit)
 //   date,weight,unit        (unit per row: kg or lb)
-// First row may be a header (auto-detected). Quotes are not supported,
-// but we don't need them for this data shape.
+// First row may be a header (auto-detected).
 export function parseWeightCsv(
   text: string,
   defaultUnit: "kg" | "lb"
 ): ParseWeightCsvResult {
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith("#"));
-
-  if (lines.length === 0) return { rows: [], invalidCount: 0 };
-
-  // Detect header: any non-numeric in the weight column on the first row
-  const first = lines[0].split(",").map((c) => c.trim());
-  const headerLooksLikeHeader =
-    first.length >= 2 &&
-    (first[0].toLowerCase() === "date" || isNaN(parseFloat(first[1])));
-
-  const dataLines = headerLooksLikeHeader ? lines.slice(1) : lines;
-
   const rows: WeightCsvRow[] = [];
   let invalidCount = 0;
 
-  for (const line of dataLines) {
-    const cells = line.split(",").map((c) => c.trim());
-    if (cells.length < 2) {
+  for (const [date, weightCell, unitCell] of csvDataRows(text)) {
+    const weight = parseNumber(weightCell ?? "");
+    const unit = parseUnit(unitCell, defaultUnit);
+    if (weight === null || unit === null || !parseCsvDate(date)) {
       invalidCount++;
       continue;
     }
-    const date = cells[0];
-    const weight = parseFloat(cells[1]);
-    const unit: "kg" | "lb" =
-      cells[2]?.toLowerCase() === "lb"
-        ? "lb"
-        : cells[2]?.toLowerCase() === "kg"
-        ? "kg"
-        : defaultUnit;
-
-    const parsedDate = new Date(date);
-    if (
-      isNaN(parsedDate.getTime()) ||
-      !Number.isFinite(weight) ||
-      weight <= 0
-    ) {
+    const weightKg = unit === "lb" ? lbToKg(weight) : weight;
+    if (weightKg < WEIGHT_MIN_KG || weightKg > WEIGHT_MAX_KG) {
       invalidCount++;
       continue;
     }
-    const kg = unit === "lb" ? lbToKg(weight) : weight;
-    rows.push({ date, weightKg: kg });
+    rows.push({ date, weightKg });
   }
 
   return { rows, invalidCount };
+}
+
+// A unit we don't know ("st") must not be read as the default one.
+function parseUnit(
+  cell: string | undefined,
+  defaultUnit: "kg" | "lb"
+): "kg" | "lb" | null {
+  if (!cell) return defaultUnit;
+  if (/^(kgs?|kilograms?)$/i.test(cell)) return "kg";
+  if (/^(lbs?|pounds?)$/i.test(cell)) return "lb";
+  return null;
 }

@@ -1,3 +1,6 @@
+import { dayKeyInTz, shiftDayKey } from "@/lib/clock";
+import { getProfileTimezone } from "@/lib/clock.server";
+import { csvResponse } from "@/lib/csv";
 import { requireUserId } from "@/lib/session";
 
 export const dynamic = "force-dynamic";
@@ -6,24 +9,16 @@ export const dynamic = "force-dynamic";
 // you upload. Export is a different, richer shape. Macros are optional; the
 // third example row shows a kcal-only day.
 export async function GET() {
-  await requireUserId();
+  const userId = await requireUserId();
+  const todayKey = dayKeyInTz(await getProfileTimezone(userId));
 
-  const dayMs = 24 * 60 * 60 * 1000;
-  const now = Date.now();
-  const fmt = (d: number) => new Date(d).toISOString().slice(0, 10);
-
-  const csv =
+  return csvResponse(
     [
       "date,kcal,protein_g,carbs_g,fat_g",
-      `${fmt(now - 2 * dayMs)},2100,150,180,70`,
-      `${fmt(now - 1 * dayMs)},1950,140,170,65`,
-      `${fmt(now)},2200`,
-    ].join("\n") + "\n";
-
-  return new Response(csv, {
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="calories-template.csv"`,
-    },
-  });
+      `${shiftDayKey(todayKey, -2)},2100,150,180,70`,
+      `${shiftDayKey(todayKey, -1)},1950,140,170,65`,
+      `${todayKey},2200`,
+    ],
+    "calories-template.csv"
+  );
 }

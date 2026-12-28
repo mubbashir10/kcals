@@ -5,7 +5,12 @@
 // becomes one "Imported" meal holding a single quick-add (see
 // importCalorieDays). Export is the rich, food-level counterpart.
 
+import { csvDataRows, parseCsvDate } from "@/lib/csv";
+import { clampMacroG, MAX_LOGGED_KCAL } from "@/lib/nutrition";
+import { parseNumber } from "@/lib/utils";
+
 export type CaloriesCsvRow = {
+  /** As written; the server resolves it in the user's timezone. */
   date: string;
   kcal: number;
   proteinG: number;
@@ -18,65 +23,37 @@ export type ParseCaloriesCsvResult = {
   invalidCount: number;
 };
 
-// A macro cell is optional: blank, missing, or unparseable all mean "unknown",
-// which we record as 0 (we don't know them, and 0 is honest). Negatives are
-// nonsense, so they collapse to 0 too.
-function parseMacroCell(cell: string | undefined): number {
-  if (cell == null || cell.trim().length === 0) return 0;
-  const n = parseFloat(cell);
-  return Number.isFinite(n) && n >= 0 ? n : 0;
+/** A day's total that can be imported. It lands as one diary entry, so it's
+ *  held to what the diary can then edit. */
+export function isImportableKcal(kcal: number): boolean {
+  return Number.isFinite(kcal) && kcal > 0 && kcal <= MAX_LOGGED_KCAL;
 }
+
+// A macro cell is optional: blank, missing, or unparseable all mean "unknown",
+// which we record as 0 (we don't know them, and 0 is honest).
+const parseMacroCell = (cell: string | undefined) =>
+  clampMacroG(parseNumber(cell ?? "") ?? 0);
 
 // Accepts:
 //   date,kcal                          (macros default to 0)
 //   date,kcal,protein_g,carbs_g,fat_g  (any trailing macro may be blank)
-// First row may be a header (auto-detected). Quotes are not supported — the
-// import shape is all numbers and a date, so it never needs them.
+// First row may be a header (auto-detected).
 export function parseCaloriesCsv(text: string): ParseCaloriesCsvResult {
-  const lines = text
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0 && !l.startsWith("#"));
-
-  if (lines.length === 0) return { rows: [], invalidCount: 0 };
-
-  // Detect header: any non-numeric in the kcal column on the first row.
-  const first = lines[0].split(",").map((c) => c.trim());
-  const headerLooksLikeHeader =
-    first.length >= 2 &&
-    (first[0].toLowerCase() === "date" || isNaN(parseFloat(first[1])));
-
-  const dataLines = headerLooksLikeHeader ? lines.slice(1) : lines;
-
   const rows: CaloriesCsvRow[] = [];
   let invalidCount = 0;
 
-  for (const line of dataLines) {
-    const cells = line.split(",").map((c) => c.trim());
-    if (cells.length < 2) {
+  for (const [date, kcalCell, protein, carbs, fat] of csvDataRows(text)) {
+    const kcal = parseNumber(kcalCell ?? "");
+    if (kcal === null || !isImportableKcal(kcal) || !parseCsvDate(date)) {
       invalidCount++;
       continue;
     }
-    const date = cells[0];
-    const kcal = parseFloat(cells[1]);
-
-    const parsedDate = new Date(date);
-    if (
-      isNaN(parsedDate.getTime()) ||
-      !Number.isFinite(kcal) ||
-      kcal <= 0 ||
-      kcal > 100000
-    ) {
-      invalidCount++;
-      continue;
-    }
-
     rows.push({
       date,
       kcal,
-      proteinG: parseMacroCell(cells[2]),
-      carbsG: parseMacroCell(cells[3]),
-      fatG: parseMacroCell(cells[4]),
+      proteinG: parseMacroCell(protein),
+      carbsG: parseMacroCell(carbs),
+      fatG: parseMacroCell(fat),
     });
   }
 

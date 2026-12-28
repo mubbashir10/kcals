@@ -1,44 +1,48 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { ArrowLeft, Flame } from "lucide-react";
 
 import { AppLink } from "@/components/app-link";
 import { StatFigure } from "@/components/stat-figure";
 import { metricColor } from "@/lib/metric-colors";
-import { CaloriesChart } from "@/components/calories-chart";
+import { CaloriesChart, type CaloriesPoint } from "@/components/calories-chart";
 import { CaloriesHistory } from "@/components/calories-history";
 import { CaloriesImportExport } from "@/components/calories-import-export";
 import { loadDailyHistory } from "@/lib/daily-history";
-import { dayKeyInTz } from "@/lib/clock";
+import { dayKeyInTz, shiftDayKey } from "@/lib/clock";
 import { requireUserId } from "@/lib/session";
 
+export const metadata: Metadata = { title: "Calories & macros" };
 export const dynamic = "force-dynamic";
+
+const CHART_DAYS = 90;
 
 export default async function CaloriesPage() {
   const userId = await requireUserId();
-  const data = await loadDailyHistory(userId, 365);
+  const now = new Date();
+  const data = await loadDailyHistory(userId, 365, now);
   if (!data) redirect("/setup");
 
   const { tz, entries } = data;
-  const todayKey = dayKeyInTz(tz, new Date());
+  const todayKey = dayKeyInTz(tz, now);
 
-  // Days with at least one logged food — drives the "current" hero, chart,
-  // and the deltas. Days with zero kcal would otherwise drag averages.
+  // Days with at least one logged food — drives the "current" hero and the
+  // averages, which a day nobody logged would otherwise drag down.
   const eaten = entries.filter((e) => e.hasFood);
   const todayEntry = entries.find((e) => e.dayKey === todayKey) ?? null;
   const latestEaten = eaten[0] ?? null;
   const hero = todayEntry?.hasFood ? todayEntry : latestEaten;
 
-  const sevenAvg = avgConsumed(eaten.slice(0, 7));
-  const thirtyAvg = avgConsumed(eaten.slice(0, 30));
-  const allTimeAvg = avgConsumed(eaten);
+  // The calendar days before today, not the last N logged ones: someone back
+  // from a month off would otherwise read last month as this week. Today isn't
+  // over, so it isn't averaged in.
+  const finished = eaten.filter((e) => e.dayKey < todayKey);
+  const avgOfLast = (days: number) => {
+    const from = shiftDayKey(todayKey, -days);
+    return avgConsumed(finished.filter((e) => e.dayKey >= from));
+  };
 
-  const chartPoints = entries
-    .slice(0, 90)
-    .map((e) => ({
-      dayKey: e.dayKey,
-      consumed: e.consumed.kcal,
-      goal: e.calorieGoal,
-    }));
+  const chartPoints = lastDays(entries, todayKey, CHART_DAYS);
 
   return (
     <div className="relative flex flex-1 flex-col">
@@ -57,9 +61,9 @@ export default async function CaloriesPage() {
           >
             <ArrowLeft className="h-4 w-4" />
           </AppLink>
-          <span className="text-sm font-semibold tracking-tight">
+          <h1 className="text-sm font-semibold tracking-tight">
             Calories & macros
-          </span>
+          </h1>
           <div className="ml-auto">
             <CaloriesImportExport />
           </div>
@@ -68,13 +72,13 @@ export default async function CaloriesPage() {
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-6 py-8">
         <div className="mb-2">
-          <h1 className="text-xs font-medium text-muted-foreground">
+          <h2 className="text-xs font-medium text-muted-foreground">
             {todayEntry?.hasFood
               ? "Today"
               : hero
                 ? "Latest"
                 : "Today"}
-          </h1>
+          </h2>
           <div className="mt-1 flex items-baseline gap-3">
             <StatFigure
               size="5xl"
@@ -92,9 +96,9 @@ export default async function CaloriesPage() {
 
         {/* Averages */}
         <div className="mt-6 grid grid-cols-3 gap-3">
-          <AverageCard label="7-day avg" avg={sevenAvg} />
-          <AverageCard label="30-day avg" avg={thirtyAvg} />
-          <AverageCard label="All-time" avg={allTimeAvg} />
+          <AverageCard label="7-day avg" avg={avgOfLast(7)} />
+          <AverageCard label="30-day avg" avg={avgOfLast(30)} />
+          <AverageCard label="1-year avg" avg={avgOfLast(365)} />
         </div>
 
         {/* Chart */}
@@ -111,7 +115,7 @@ export default async function CaloriesPage() {
             <h2 className="text-xs text-muted-foreground">
               History
             </h2>
-            <span className="text-[10px] tabular-nums text-muted-foreground/70">
+            <span className="text-[10px] tabular-nums text-muted-foreground">
               {entries.length} {entries.length === 1 ? "day" : "days"}
             </span>
           </div>
@@ -120,6 +124,28 @@ export default async function CaloriesPage() {
       </main>
     </div>
   );
+}
+
+// One chart point per calendar day up to today, so a gap in logging shows as a
+// gap. Starts at the first logged day when that's more recent.
+function lastDays(
+  entries: { dayKey: string; consumed: { kcal: number }; calorieGoal: number; hasFood: boolean }[],
+  todayKey: string,
+  days: number
+): CaloriesPoint[] {
+  const byDay = new Map(entries.filter((e) => e.hasFood).map((e) => [e.dayKey, e]));
+  const points: CaloriesPoint[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const dayKey = shiftDayKey(todayKey, -i);
+    const entry = byDay.get(dayKey);
+    if (!entry && points.length === 0) continue;
+    points.push({
+      dayKey,
+      consumed: entry?.consumed.kcal ?? 0,
+      goal: entry?.calorieGoal ?? null,
+    });
+  }
+  return points;
 }
 
 function avgConsumed(

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -12,10 +13,16 @@ import { EqDayBalance } from "@/components/energy-equation";
 import { Card } from "@/components/ui/card";
 import { requireProfile } from "@/lib/session";
 import { displayWeight, type Units } from "@/lib/bmr";
-import { parseDayKey } from "@/lib/clock";
-import { goalPaceLabel, KCAL_PER_KG, type GoalType } from "@/lib/goal";
+import { formatShortDateInTz, noonOnDayInTz } from "@/lib/clock";
+import {
+  goalPaceLabel,
+  KCAL_PER_KG,
+  weightChangeTone,
+  type GoalType,
+} from "@/lib/goal";
 import { loadWeekSummary, type WeekDay, type WeekSummary } from "@/lib/week";
 
+export const metadata: Metadata = { title: "Week" };
 export const dynamic = "force-dynamic";
 
 // Below this the energy-balance prediction is just noise — call it maintenance.
@@ -23,7 +30,11 @@ const NOISE_FLOOR_KG = 0.05;
 // How close to the goal-pace target still counts as "on track" (±15%).
 const ON_TRACK_BAND = 0.15;
 
-type Verdict = { tone: "down" | "up" | "neutral"; text: string };
+type Verdict = {
+  direction: "down" | "up" | "flat";
+  tone: "good" | "bad" | "neutral";
+  text: string;
+};
 
 export default async function WeekPage({
   searchParams,
@@ -84,9 +95,9 @@ export default async function WeekPage({
           >
             <ChevronLeft className="h-4 w-4" />
           </AppLink>
-          <span className="px-1.5 text-sm font-semibold tracking-tight tabular-nums">
+          <h1 className="px-1.5 text-sm font-semibold tracking-tight tabular-nums">
             {rangeLabel}
-          </span>
+          </h1>
           {summary.canGoNext ? (
             <AppLink
               href={`/week?w=${summary.nextStartKey}`}
@@ -113,7 +124,9 @@ export default async function WeekPage({
           </h2>
           {summary.loggedDays === 0 ? (
             <p className="mt-2 text-sm text-muted-foreground">
-              Nothing logged this week yet. Log a day to see your balance.
+              {summary.todayLogged
+                ? "Today counts once it's over. Your balance starts tomorrow."
+                : "Nothing logged this week yet. Log a day to see your balance."}
             </p>
           ) : (
             <>
@@ -134,7 +147,7 @@ export default async function WeekPage({
                 )}
               </div>
               <div className="mt-3 flex items-center gap-2">
-                <VerdictIcon tone={verdict.tone} />
+                <VerdictIcon verdict={verdict} />
                 <p className="text-sm text-foreground/90">{verdict.text}</p>
               </div>
               {goalLine && (
@@ -165,6 +178,7 @@ export default async function WeekPage({
           {onGoal
             ? ", each against that day's goal. Unlogged days are left out."
             : ". Unlogged days are assumed at maintenance and left out of the balance."}
+          {summary.todayLogged && " Today is left out until it ends."}
         </p>
 
         {/* Daily breakdown */}
@@ -203,10 +217,10 @@ function DayRow({ day, goalType }: { day: WeekDay; goalType: GoalType }) {
           )}
         </div>
         {day.isFuture && (
-          <span className="text-[11px] text-muted-foreground/50">—</span>
+          <span className="text-[11px] text-muted-foreground">—</span>
         )}
         {!day.isFuture && !day.hasFood && (
-          <span className="text-[11px] text-muted-foreground/70">
+          <span className="text-[11px] text-muted-foreground">
             Not logged
           </span>
         )}
@@ -239,22 +253,25 @@ function DayRow({ day, goalType }: { day: WeekDay; goalType: GoalType }) {
   );
 }
 
-function VerdictIcon({ tone }: { tone: Verdict["tone"] }) {
-  const cls = "h-4 w-4 shrink-0";
-  if (tone === "down")
-    return <TrendingDown className={`${cls} text-success`} />;
-  if (tone === "up")
-    return <TrendingUp className={`${cls} text-destructive`} />;
-  return <Minus className={`${cls} text-muted-foreground`} />;
+const TONE_CLASS = {
+  good: "text-success",
+  bad: "text-destructive",
+  neutral: "text-muted-foreground",
+} as const;
+
+function VerdictIcon({ verdict }: { verdict: Verdict }) {
+  const Icon = { down: TrendingDown, up: TrendingUp, flat: Minus }[verdict.direction];
+  return <Icon aria-hidden className={`h-4 w-4 shrink-0 ${TONE_CLASS[verdict.tone]}`} />;
 }
 
 function weightVerdict(s: WeekSummary, units: Units): Verdict {
   if (s.loggedDays === 0) {
-    return { tone: "neutral", text: "No days logged yet." };
+    return { direction: "flat", tone: "neutral", text: "No days logged yet." };
   }
   const kg = Math.abs(s.predictedWeightKg);
   if (kg < NOISE_FLOOR_KG) {
     return {
+      direction: "flat",
       tone: "neutral",
       text: "Right around maintenance — no real weight change expected.",
     };
@@ -262,7 +279,8 @@ function weightVerdict(s: WeekSummary, units: Units): Verdict {
   const { value, unit } = displayWeight(kg, units);
   const lost = s.netKcal < 0;
   return {
-    tone: lost ? "down" : "up",
+    direction: lost ? "down" : "up",
+    tone: weightChangeTone(s.predictedWeightKg, s.goalType),
     text: `At this balance you'd have ${lost ? "lost" : "gained"} about ${value} ${unit}.`,
   };
 }
@@ -272,11 +290,12 @@ function weightVerdict(s: WeekSummary, units: Units): Verdict {
 function goalVerdict(s: WeekSummary): Verdict {
   const days = `The ${s.loggedDays} day${s.loggedDays === 1 ? "" : "s"} you logged`;
   if (s.remainingKcal === 0) {
-    return { tone: "neutral", text: `${days} land right on your goal.` };
+    return { direction: "flat", tone: "neutral", text: `${days} land right on your goal.` };
   }
   const under = s.remainingKcal > 0;
   return {
-    tone: under ? "down" : "up",
+    direction: under ? "down" : "up",
+    tone: under ? "good" : "bad",
     text: `${days} add up to ${under ? "under" : "over"} your goal.`,
   };
 }
@@ -289,12 +308,13 @@ function goalComparison(s: WeekSummary, units: Units): string | null {
   if (s.loggedDays === 0) return null;
 
   const targetKg = Math.abs(s.targetNetKcal) / KCAL_PER_KG;
+  // The breastfeeding minimum can lift the target all the way to maintenance,
+  // and then there's no pace to compare with.
+  if (targetKg < NOISE_FLOOR_KG) return null;
   const { value, unit } = displayWeight(targetKg, units);
   const paceLabel = goalPaceLabel(s.goalPace).toLowerCase();
 
-  // How does actual net compare to the target net? Same sign expected. This
-  // branch only runs for a loss/gain goal with a pace and ≥1 logged day, so
-  // `target` is always non-zero.
+  // How does actual net compare to the target net? Same sign expected.
   const diff = s.netKcal - s.targetNetKcal; // for loss, more-negative actual = ahead
   const ahead = s.goalType === "loss" ? diff < 0 : diff > 0;
   const close = Math.abs(diff) < ON_TRACK_BAND * Math.abs(s.targetNetKcal);
@@ -308,28 +328,19 @@ function goalComparison(s: WeekSummary, units: Units): string | null {
 function formatRange(startKey: string, endKey: string): string {
   const start = noonUTC(startKey);
   const end = noonUTC(endKey);
-  const startMonth = start.toLocaleDateString("en-US", { month: "short" });
-  const endMonth = end.toLocaleDateString("en-US", { month: "short" });
-  const startDay = start.getUTCDate();
-  const endDay = end.getUTCDate();
-  return startMonth === endMonth
-    ? `${startMonth} ${startDay} – ${endDay}`
-    : `${startMonth} ${startDay} – ${endMonth} ${endDay}`;
+  const from = formatShortDateInTz(start, "UTC");
+  return start.getUTCMonth() === end.getUTCMonth()
+    ? `${from} – ${end.getUTCDate()}`
+    : `${from} – ${formatShortDateInTz(end, "UTC")}`;
 }
 
 function formatDayParts(dayKey: string): { weekday: string; date: string } {
   const d = noonUTC(dayKey);
   return {
     weekday: d.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" }),
-    date: d.toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      timeZone: "UTC",
-    }),
+    date: formatShortDateInTz(d, "UTC"),
   };
 }
 
-function noonUTC(dayKey: string): Date {
-  const { year, month, day } = parseDayKey(dayKey);
-  return new Date(Date.UTC(year, month - 1, day, 12));
-}
+// A day key is already a calendar date, so it's formatted in UTC throughout.
+const noonUTC = (dayKey: string) => noonOnDayInTz("UTC", dayKey);

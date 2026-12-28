@@ -1,6 +1,7 @@
 // Digital Asset Links — served at /.well-known/assetlinks.json via the
-// rewrite in next.config.ts. This is what lets a self-distributed Android
-// app (a Trusted Web Activity, e.g. one built from this PWA with PWABuilder)
+// rewrite in next.config.ts. Only the retired Android app (app.kcals.twa) uses
+// it; the current one in native/ is a WebView and doesn't need it. It's what
+// lets a self-distributed Trusted Web Activity
 // verify it owns kcals.app and therefore run full-screen with NO browser
 // URL bar. Without a matching fingerprint here, the TWA still works but
 // shows a Chrome address bar at the top — the "not a real app" tell.

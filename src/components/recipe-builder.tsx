@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Loader2,
@@ -32,9 +32,19 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SearchInput } from "@/components/search-input";
-import { cn, round1 } from "@/lib/utils";
+import { Stat } from "@/components/meal-card-parts";
+import { formatServings } from "@/components/recipe-list-item";
+import { cn, parseNumber, round1 } from "@/lib/utils";
 import { scaleFrom100g } from "@/lib/nutrition";
 import { dataTypeLabel, titleCase } from "@/lib/food-format";
+import {
+  MAX_RECIPE_GRAMS,
+  MAX_RECIPE_NAME,
+  MAX_RECIPE_SERVINGS,
+  UNTITLED_RECIPE,
+} from "@/lib/recipe-validate";
+import { toast } from "@/lib/toast";
+import { useSave } from "@/lib/use-save";
 import { useFoodSearch, type SearchFood } from "@/lib/use-food-search";
 import { computeRecipeTotals } from "@/lib/recipe-totals";
 import { approveAiFood } from "@/app/add/actions";
@@ -47,11 +57,16 @@ import {
   updateRecipeIngredientGrams,
 } from "@/app/actions/recipes";
 
-// Shape of a search result from /api/foods/search. The recipe builder
-// re-uses the same endpoint as the /add page, so any food in the library
-// (USDA, OFF, community Custom, AI-approved) can become an ingredient.
-// AI preview rows from /api/foods/search/ai also carry aiModel/aiSources
-// so the parent can approve them before opening the portion dialog.
+/** A recipe keeps its own name as typed; every other source is title-cased. */
+function foodTitle(food: SearchFood): string {
+  return food.dataType === "Recipe" ? food.name : titleCase(food.name);
+}
+
+/** A gram weight, or null when the field doesn't hold a usable one. */
+function parseRecipeGrams(text: string): number | null {
+  const g = parseNumber(text);
+  return g !== null && round1(g) > 0 && g <= MAX_RECIPE_GRAMS ? g : null;
+}
 
 export type RecipeBuilderIngredient = {
   id: number;
@@ -85,7 +100,16 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
   const [editingIng, setEditingIng] = useState<RecipeBuilderIngredient | null>(
     null
   );
-  const [, startTransition] = useTransition();
+  const [removing, remove] = useSave();
+  // The name as last typed here. The inline field saves on blur, so tapping
+  // "Set weight" opens the details dialog before that save has come back; it
+  // has to start from this name, not from the one still in `recipe`.
+  const [name, setName] = useState(recipe.name);
+  // Approving an AI row adds it to the shared library, so each is approved
+  // once however many times it's tapped. Keyed by what it says, not by fdcId:
+  // every AI preview has the same one.
+  const approvedIds = useRef(new Map<string, number>());
+  const latestSelect = useRef(0);
 
   const totals = computeRecipeTotals(recipe);
 
@@ -94,23 +118,32 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
   // a stable fdcId pointer (-customFoodId) instead of the transient
   // preview id. Mirrors /add's onResultSelect.
   async function onSearchSelect(food: SearchFood) {
+    const selectId = ++latestSelect.current;
     if (food.dataType !== "AI" || food.aiModel == null) {
       setSelected(food);
       return;
     }
+    if (approvingAiId !== null) return;
+    const key = JSON.stringify([food.name, food.per100g, food.servingSizeG]);
     setApprovingAiId(food.fdcId);
     try {
-      const newId = await approveAiFood({
-        name: food.name,
-        kcal: food.per100g.kcal,
-        proteinG: food.per100g.proteinG,
-        carbsG: food.per100g.carbsG,
-        fatG: food.per100g.fatG,
-        servingSizeG: food.servingSizeG,
-        servingLabel: food.servingLabel,
-        aiModel: food.aiModel,
-        aiSources: food.aiSources ?? [],
-      });
+      let newId = approvedIds.current.get(key);
+      if (newId === undefined) {
+        newId = await approveAiFood({
+          name: food.name,
+          kcal: food.per100g.kcal,
+          proteinG: food.per100g.proteinG,
+          carbsG: food.per100g.carbsG,
+          fatG: food.per100g.fatG,
+          servingSizeG: food.servingSizeG,
+          servingLabel: food.servingLabel,
+          aiModel: food.aiModel,
+          aiSources: food.aiSources ?? [],
+        });
+        approvedIds.current.set(key, newId);
+      }
+      // Something else was picked while this one was being saved.
+      if (selectId !== latestSelect.current) return;
       setSelected({
         ...food,
         fdcId: -newId,
@@ -120,29 +153,37 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
       });
     } catch (err) {
       console.error("AI approval failed", err);
+      toast("Couldn't add that food. Check your connection and try again.", "error");
     } finally {
       setApprovingAiId(null);
     }
   }
 
-  async function onAddIngredient(food: SearchFood, grams: number) {
-    startTransition(async () => {
-      try {
-        await addRecipeIngredient(recipe.id, {
-          fdcId: food.fdcId,
-          name: food.dataType === "Recipe" ? food.name : titleCase(food.name),
-          brand: food.brand,
-          per100Kcal: food.per100g.kcal,
-          per100ProteinG: food.per100g.proteinG,
-          per100CarbsG: food.per100g.carbsG,
-          per100FatG: food.per100g.fatG,
-          grams,
-        });
-        setSelected(null);
+  async function addIngredient(food: SearchFood, grams: number) {
+    await addRecipeIngredient(recipe.id, {
+      // A recipe's search id is display-only; it points at no stored food.
+      fdcId: food.dataType === "Recipe" ? null : food.fdcId,
+      name: foodTitle(food),
+      brand: food.brand,
+      per100Kcal: food.per100g.kcal,
+      per100ProteinG: food.per100g.proteinG,
+      per100CarbsG: food.per100g.carbsG,
+      per100FatG: food.per100g.fatG,
+      grams,
+    });
+  }
+
+  function removeIngredient(i: RecipeBuilderIngredient, row: Element | null) {
+    if (removing) return;
+    // Found now, while the row is still there: once it's gone, focus would
+    // fall back to the top of the page.
+    const neighbour = row?.nextElementSibling ?? row?.previousElementSibling;
+    remove(() => removeRecipeIngredient(i.id), {
+      success: `Removed ${i.name}`,
+      onSuccess: () => {
+        neighbour?.querySelector("button")?.focus();
         router.refresh();
-      } catch (err) {
-        console.error("Failed to add ingredient", err);
-      }
+      },
     });
   }
 
@@ -152,7 +193,11 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
           button that opens the details dialog, and the menu. */}
       <section className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <InlineRecipeName recipeId={recipe.id} initialName={recipe.name} />
+          <InlineRecipeName
+            recipeId={recipe.id}
+            initialName={recipe.name}
+            onNameChange={setName}
+          />
           <button
             type="button"
             onClick={() => setEditMetaOpen(true)}
@@ -246,7 +291,7 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
           <span className="text-xs font-medium text-muted-foreground">
             Ingredients
           </span>
-          <span className="text-[10px] tabular-nums text-muted-foreground/60">
+          <span className="text-[10px] tabular-nums text-muted-foreground">
             {recipe.ingredients.length}
           </span>
           <div className="h-px flex-1 bg-border/60" />
@@ -255,7 +300,7 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
         {recipe.ingredients.length === 0 ? (
           <Card className="rounded-2xl border-dashed border-border/60 bg-card/40 px-6 py-10 text-center shadow-none">
             <p className="text-sm text-muted-foreground">No ingredients yet.</p>
-            <p className="mt-1 text-xs text-muted-foreground/70">
+            <p className="mt-1 text-xs text-muted-foreground">
               Search for a food below to add one.
             </p>
           </Card>
@@ -276,22 +321,14 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
                     <p className="truncate text-sm font-medium">{i.name}</p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">
                       {i.brand ? `${i.brand} · ` : ""}
-                      {Math.round(i.grams)}g · {Math.round(kcal)} kcal
+                      {round1(i.grams)}g · {Math.round(kcal)} kcal
                     </p>
                   </button>
                   <button
                     type="button"
-                    aria-label="Remove ingredient"
-                    onClick={() => {
-                      startTransition(async () => {
-                        try {
-                          await removeRecipeIngredient(i.id);
-                          router.refresh();
-                        } catch (err) {
-                          console.error(err);
-                        }
-                      });
-                    }}
+                    aria-label={`Remove ${i.name}`}
+                    disabled={removing}
+                    onClick={(e) => removeIngredient(i, e.currentTarget.closest("li"))}
                     className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -321,8 +358,11 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
       {/* Dialogs */}
       <IngredientPortionDialog
         food={selected}
-        onClose={() => setSelected(null)}
-        onAdd={onAddIngredient}
+        // Only this food: a slow add that finishes late mustn't close a dialog
+        // since opened on another.
+        onClose={(food) => setSelected((cur) => (cur === food ? null : cur))}
+        onAdd={addIngredient}
+        onAdded={() => router.refresh()}
       />
       <EditIngredientDialog
         ingredient={editingIng}
@@ -331,7 +371,8 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
       />
       <EditRecipeMetaDialog
         open={editMetaOpen}
-        recipe={recipe}
+        recipe={{ ...recipe, name }}
+        onSaved={setName}
         onClose={() => setEditMetaOpen(false)}
       />
       <DeleteRecipeDialog
@@ -351,12 +392,15 @@ export function RecipeBuilder({ recipe }: { recipe: RecipeBuilderData }) {
 function InlineRecipeName({
   recipeId,
   initialName,
+  onNameChange,
 }: {
   recipeId: number;
   initialName: string;
+  /** The name as committed here, before the server has confirmed it. */
+  onNameChange: (name: string) => void;
 }) {
   const [value, setValue] = useState(initialName);
-  const [, startTransition] = useTransition();
+  const [, save] = useSave();
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement | null>(null);
   // Track the last persisted value so blur with no change skips the round-trip.
@@ -369,15 +413,15 @@ function InlineRecipeName({
     if (initialName !== lastSaved.current) {
       setValue(initialName);
       lastSaved.current = initialName;
+      onNameChange(initialName);
     }
     // Auto-focus & select for fresh drafts so typing over works
-    // immediately. The literal matches the placeholder name used by
-    // createBlankRecipe.
-    if (initialName === "Untitled recipe" && inputRef.current) {
+    // immediately.
+    if (initialName === UNTITLED_RECIPE && inputRef.current) {
       inputRef.current.focus();
       inputRef.current.select();
     }
-  }, [initialName]);
+  }, [initialName, onNameChange]);
 
   function commit() {
     const trimmed = value.trim();
@@ -387,14 +431,15 @@ function InlineRecipeName({
       return;
     }
     if (trimmed === lastSaved.current) return;
+    const previous = lastSaved.current;
     lastSaved.current = trimmed;
-    startTransition(async () => {
-      try {
-        await renameRecipe(recipeId, trimmed);
-        router.refresh();
-      } catch (err) {
-        console.error("Rename failed", err);
-      }
+    onNameChange(trimmed);
+    save(() => renameRecipe(recipeId, trimmed), {
+      onSuccess: () => router.refresh(),
+      // Nothing was saved, so leave the text and let the next blur try again.
+      onError: () => {
+        if (lastSaved.current === trimmed) lastSaved.current = previous;
+      },
     });
   }
 
@@ -412,10 +457,11 @@ function InlineRecipeName({
       }}
       aria-label="Recipe name"
       placeholder="Recipe name"
+      maxLength={MAX_RECIPE_NAME}
       className={cn(
         "w-full truncate rounded-md border border-transparent bg-transparent px-1 py-0.5 -ml-1",
         "text-2xl font-semibold tracking-tight outline-none",
-        "transition-colors hover:border-border/60 focus:border-border focus:bg-card"
+        "transition-colors hover:border-border/60 focus:border-border focus:bg-card focus-visible:ring-2 focus-visible:ring-ring/40"
       )}
     />
   );
@@ -430,8 +476,23 @@ function IngredientSearch({
   approvingAiId: number | null;
   currentRecipeId: number;
 }) {
-  const { query, setQuery, results, loading, error, aiResult, aiLoading } =
+  const { query, setQuery, results, loading, error, aiError, aiResult, aiLoading } =
     useFoodSearch({ excludeRecipeId: currentRecipeId });
+  const searched = query.trim().length >= 2;
+  // What a sighted user reads off the list as it changes, in a sentence.
+  const status = !searched
+    ? ""
+    : aiLoading
+      ? "Not in our databases. Searching the web with AI."
+      : loading
+        ? "Searching"
+        : (error ?? aiError)
+          ? (error ?? aiError)
+          : results.length > 0
+            ? `${results.length} ${results.length === 1 ? "result" : "results"}`
+            : aiResult
+              ? "1 AI estimate"
+              : "No results";
 
   return (
     <div>
@@ -441,6 +502,9 @@ function IngredientSearch({
         onChange={setQuery}
         placeholder="Search foods to add"
       />
+      <div role="status" className="sr-only">
+        {status}
+      </div>
 
       <div className="mt-4">
         {loading && (
@@ -454,7 +518,7 @@ function IngredientSearch({
               Searching
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {["My recipes", "Reference", "Community", "USDA", "Open Food Facts"].map((s) => (
+              {["Recently logged", "My foods", "My recipes", "Reference", "Community", "USDA", "Open Food Facts"].map((s) => (
                 <span
                   key={s}
                   className="inline-flex items-center rounded-full border border-border/60 bg-card px-2.5 py-1 text-xs font-medium text-muted-foreground"
@@ -470,7 +534,7 @@ function IngredientSearch({
           <p className="px-1 text-sm text-destructive">{error}</p>
         )}
 
-        {!loading && !error && query.trim().length >= 2 && results.length === 0 && (
+        {!loading && !error && searched && results.length === 0 && (
           <div className="space-y-3 px-1 text-sm">
             {aiLoading && (
               // Combined "not in DB → trying web AI" indicator. One block
@@ -504,7 +568,7 @@ function IngredientSearch({
                   pending={approvingAiId === aiResult.fdcId}
                   onSelect={onSelect}
                 />
-                <p className="px-1 text-[11px] leading-relaxed text-muted-foreground/70">
+                <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">
                   Generated from web search. Tap to save to the community
                   library and add as an ingredient — double-check the numbers
                   before relying on them.
@@ -514,8 +578,17 @@ function IngredientSearch({
 
             {!aiLoading && !aiResult && (
               <p className="text-muted-foreground">
-                Couldn&rsquo;t find &ldquo;{query.trim()}&rdquo; in our
-                databases or via web search.
+                {aiError ? (
+                  <>
+                    Nothing in our databases for &ldquo;{query.trim()}&rdquo;.{" "}
+                    {aiError}
+                  </>
+                ) : (
+                  <>
+                    Couldn&rsquo;t find &ldquo;{query.trim()}&rdquo; in our
+                    databases or via web search.
+                  </>
+                )}
               </p>
             )}
           </div>
@@ -532,7 +605,7 @@ function IngredientSearch({
                 >
                   <div className="min-w-0 flex-1 pr-4">
                     <p className="truncate text-sm font-medium">
-                      {f.dataType === "Recipe" ? f.name : titleCase(f.name)}
+                      {foodTitle(f)}
                     </p>
                     <p className="mt-0.5 truncate text-xs text-muted-foreground">
                       {f.brand ? `${f.brand} · ` : ""}
@@ -548,7 +621,7 @@ function IngredientSearch({
                         kcal/100g
                       </div>
                     </div>
-                    <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-primary-foreground">
+                    <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-white">
                       <Plus className="h-3.5 w-3.5" />
                     </div>
                   </div>
@@ -603,7 +676,7 @@ function AiIngredientRow({
             kcal/100g
           </div>
         </div>
-        <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-primary-foreground">
+        <div className="grid h-7 w-7 place-items-center rounded-full bg-muted transition-colors group-hover:bg-grad-primary group-hover:text-white">
           {pending ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
@@ -619,120 +692,162 @@ function IngredientPortionDialog({
   food,
   onClose,
   onAdd,
+  onAdded,
 }: {
   food: SearchFood | null;
-  onClose: () => void;
-  onAdd: (food: SearchFood, grams: number) => void;
+  onClose: (food: SearchFood) => void;
+  onAdd: (food: SearchFood, grams: number) => Promise<void>;
+  onAdded: () => void;
 }) {
-  const [grams, setGrams] = useState<string>("100");
-  const [pending, setPending] = useState(false);
-
-  useEffect(() => {
-    if (!food) return;
-    const initial =
-      food.servingSizeG && food.servingSizeG > 0 ? food.servingSizeG : 100;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setGrams(String(Math.round(initial)));
-     
-    setPending(false);
-  }, [food]);
-
-  const g = parseFloat(grams);
-  const valid = Number.isFinite(g) && g > 0 && g < 50000;
-  const preview = food ? scaleFrom100g(food.per100g, valid ? g : 0) : null;
-
   return (
-    <Dialog open={!!food} onOpenChange={(o) => !o && !pending && onClose()}>
+    <Dialog open={!!food} onOpenChange={(o) => !o && food && onClose(food)}>
       <DialogContent className="rounded-2xl sm:max-w-md">
         {food && (
-          <>
-            <DialogTitle className="pr-6 text-base font-semibold leading-tight">
-              {titleCase(food.name)}
-            </DialogTitle>
-            {food.dataType === "AI" ? (
-              <DialogDescription className="flex items-center gap-1 text-xs text-muted-foreground">
-                <Sparkles className="h-3 w-3" />
-                AI estimate — verify before relying on it
-              </DialogDescription>
-            ) : (
-              food.brand && (
-                <DialogDescription className="text-xs text-muted-foreground">
-                  {food.brand}
-                </DialogDescription>
-              )
-            )}
-
-            <div className="mt-4 space-y-5">
-              <div className="space-y-2">
-                <Label
-                  htmlFor="ing-grams"
-                  className="text-xs font-medium text-muted-foreground"
-                >
-                  Amount in recipe
-                </Label>
-                <div className="relative">
-                  <Input
-                    id="ing-grams"
-                    inputMode="decimal"
-                    autoFocus
-                    value={grams}
-                    onChange={(e) => setGrams(e.target.value)}
-                    className="pr-8 text-lg"
-                  />
-                  <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-sm text-muted-foreground">
-                    g
-                  </span>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-4 gap-2 rounded-xl bg-muted/40 p-3">
-                <Stat
-                  label="kcal"
-                  value={preview ? Math.round(preview.kcal) : 0}
-                  emphasis
-                />
-                <Stat
-                  label="P"
-                  value={preview ? round1(preview.proteinG) : 0}
-                  unit="g"
-                />
-                <Stat
-                  label="C"
-                  value={preview ? round1(preview.carbsG) : 0}
-                  unit="g"
-                />
-                <Stat
-                  label="F"
-                  value={preview ? round1(preview.fatG) : 0}
-                  unit="g"
-                />
-              </div>
-
-              <div className="flex gap-2">
-                <DialogClose
-                  render={
-                    <Button variant="ghost" className="flex-1 rounded-full" />
-                  }
-                >
-                  Cancel
-                </DialogClose>
-                <Button
-                  onClick={() => {
-                    if (!valid) return;
-                    setPending(true);
-                    onAdd(food, g);
-                  }}
-                  disabled={!valid || pending}
-                  className="flex-1 rounded-full"
-                >
-                  {pending ? "Adding…" : "Add to recipe"}
-                </Button>
-              </div>
-            </div>
-          </>
+          <IngredientPortionForm
+            key={food.fdcId}
+            food={food}
+            onClose={() => onClose(food)}
+            onAdd={onAdd}
+            onAdded={onAdded}
+          />
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function IngredientPortionForm({
+  food,
+  onClose,
+  onAdd,
+  onAdded,
+}: {
+  food: SearchFood;
+  onClose: () => void;
+  onAdd: (food: SearchFood, grams: number) => Promise<void>;
+  onAdded: () => void;
+}) {
+  const [grams, setGrams] = useState(() =>
+    String(round1(food.servingSizeG && food.servingSizeG > 0 ? food.servingSizeG : 100))
+  );
+  const [pending, save] = useSave();
+
+  const g = parseRecipeGrams(grams);
+  const preview = scaleFrom100g(food.per100g, g ?? 0);
+
+  function onSubmit() {
+    if (g === null || pending) return;
+    save(() => onAdd(food, g), {
+      success: `Added ${foodTitle(food)}`,
+      onSuccess: () => {
+        onAdded();
+        onClose();
+      },
+    });
+  }
+
+  return (
+    <>
+      <DialogTitle className="pr-6 text-base font-semibold leading-tight">
+        {foodTitle(food)}
+      </DialogTitle>
+      {food.dataType === "AI" ? (
+        <DialogDescription className="flex items-center gap-1 text-xs text-muted-foreground">
+          <Sparkles className="h-3 w-3" />
+          AI estimate — verify before relying on it
+        </DialogDescription>
+      ) : (
+        food.brand && (
+          <DialogDescription className="text-xs text-muted-foreground">
+            {food.brand}
+          </DialogDescription>
+        )
+      )}
+
+      <div className="mt-4 space-y-5">
+        <GramsField
+          id="ing-grams"
+          label="Amount in recipe"
+          value={grams}
+          invalid={g === null}
+          onChange={setGrams}
+          onEnter={onSubmit}
+        />
+
+        <div className="grid grid-cols-4 gap-2 rounded-xl bg-muted/40 p-3">
+          <Stat label="kcal" value={Math.round(preview.kcal)} emphasis />
+          <Stat label="P" value={round1(preview.proteinG)} unit="g" />
+          <Stat label="C" value={round1(preview.carbsG)} unit="g" />
+          <Stat label="F" value={round1(preview.fatG)} unit="g" />
+        </div>
+
+        <div className="flex gap-2">
+          <DialogClose
+            render={<Button variant="ghost" className="flex-1 rounded-full" />}
+          >
+            Cancel
+          </DialogClose>
+          <Button
+            onClick={onSubmit}
+            disabled={g === null || pending}
+            className="flex-1 rounded-full"
+          >
+            {pending ? "Adding…" : "Add to recipe"}
+          </Button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function GramsField({
+  id,
+  label,
+  value,
+  invalid,
+  onChange,
+  onEnter,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  invalid: boolean;
+  onChange: (value: string) => void;
+  onEnter: () => void;
+}) {
+  const showError = invalid && value.trim() !== "";
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={id} className="text-xs font-medium text-muted-foreground">
+        {label}
+      </Label>
+      <div className="relative">
+        <Input
+          id={id}
+          inputMode="decimal"
+          autoFocus
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          aria-invalid={showError || undefined}
+          aria-describedby={showError ? `${id}-hint` : undefined}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              onEnter();
+            }
+          }}
+          className="pr-8 text-lg"
+        />
+        <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-sm text-muted-foreground">
+          g
+        </span>
+      </div>
+      {showError && (
+        <p id={`${id}-hint`} className="text-xs text-destructive">
+          Enter up to {MAX_RECIPE_GRAMS.toLocaleString()} g.
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -745,125 +860,126 @@ function EditIngredientDialog({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [grams, setGrams] = useState("");
-  const [pending, startTransition] = useTransition();
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (ingredient) setGrams(String(Math.round(ingredient.grams)));
-  }, [ingredient]);
-
-  const g = parseFloat(grams);
-  const valid = Number.isFinite(g) && g > 0 && g < 50000;
-
-  function onSave() {
-    if (!ingredient || !valid) return;
-    startTransition(async () => {
-      try {
-        await updateRecipeIngredientGrams(ingredient.id, g);
-        onSaved();
-        onClose();
-      } catch (err) {
-        console.error(err);
-      }
-    });
-  }
-
   return (
     <Dialog open={!!ingredient} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="rounded-2xl sm:max-w-md">
         {ingredient && (
-          <>
-            <DialogTitle className="text-base font-semibold leading-tight">
-              {ingredient.name}
-            </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
-              Update how much of this went into the recipe.
-            </DialogDescription>
-
-            <div className="mt-4 space-y-5">
-              <div className="space-y-2">
-                <Label
-                  htmlFor="edit-ing-grams"
-                  className="text-xs font-medium text-muted-foreground"
-                >
-                  Amount
-                </Label>
-                <div className="relative">
-                  <Input
-                    id="edit-ing-grams"
-                    inputMode="decimal"
-                    autoFocus
-                    value={grams}
-                    onChange={(e) => setGrams(e.target.value)}
-                    className="pr-8 text-lg"
-                  />
-                  <span className="pointer-events-none absolute inset-y-0 right-4 flex items-center text-sm text-muted-foreground">
-                    g
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex gap-2">
-                <DialogClose
-                  render={
-                    <Button variant="ghost" className="flex-1 rounded-full" />
-                  }
-                >
-                  Cancel
-                </DialogClose>
-                <Button
-                  onClick={onSave}
-                  disabled={!valid || pending}
-                  className="flex-1 rounded-full"
-                >
-                  {pending ? "Saving…" : "Save"}
-                </Button>
-              </div>
-            </div>
-          </>
+          <EditIngredientForm
+            key={ingredient.id}
+            ingredient={ingredient}
+            onClose={onClose}
+            onSaved={onSaved}
+          />
         )}
       </DialogContent>
     </Dialog>
   );
 }
 
+function EditIngredientForm({
+  ingredient,
+  onClose,
+  onSaved,
+}: {
+  ingredient: RecipeBuilderIngredient;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [grams, setGrams] = useState(() => String(round1(ingredient.grams)));
+  const [pending, save] = useSave();
+
+  const g = parseRecipeGrams(grams);
+
+  function onSave() {
+    if (g === null || pending) return;
+    save(() => updateRecipeIngredientGrams(ingredient.id, g), {
+      onSuccess: () => {
+        onSaved();
+        onClose();
+      },
+    });
+  }
+
+  return (
+    <>
+      <DialogTitle className="text-base font-semibold leading-tight">
+        {ingredient.name}
+      </DialogTitle>
+      <DialogDescription className="text-xs text-muted-foreground">
+        Update how much of this went into the recipe.
+      </DialogDescription>
+
+      <div className="mt-4 space-y-5">
+        <GramsField
+          id="edit-ing-grams"
+          label="Amount"
+          value={grams}
+          invalid={g === null}
+          onChange={setGrams}
+          onEnter={onSave}
+        />
+
+        <div className="flex gap-2">
+          <DialogClose
+            render={<Button variant="ghost" className="flex-1 rounded-full" />}
+          >
+            Cancel
+          </DialogClose>
+          <Button
+            onClick={onSave}
+            disabled={g === null || pending}
+            className="flex-1 rounded-full"
+          >
+            {pending ? "Saving…" : "Save"}
+          </Button>
+        </div>
+      </div>
+    </>
+  );
+}
+
 function EditRecipeMetaDialog({
   open,
-  recipe,
-  onClose,
+  ...form
 }: {
   open: boolean;
   recipe: RecipeBuilderData;
+  onSaved: (name: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && form.onClose()}>
+      <DialogContent className="rounded-2xl sm:max-w-md">
+        {/* Mounted only while the dialog is open: it starts from the recipe as
+            it was then, and a refresh arriving mid-edit can't reset it. */}
+        <EditRecipeMetaForm {...form} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditRecipeMetaForm({
+  recipe,
+  onSaved,
+  onClose,
+}: {
+  recipe: RecipeBuilderData;
+  onSaved: (name: string) => void;
   onClose: () => void;
 }) {
   const [name, setName] = useState(recipe.name);
   const [weight, setWeight] = useState(
-    recipe.totalWeightG != null ? String(Math.round(recipe.totalWeightG)) : ""
+    recipe.totalWeightG != null ? String(round1(recipe.totalWeightG)) : ""
   );
   const [servings, setServings] = useState(
     recipe.servings != null ? String(recipe.servings) : ""
   );
   const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
   const router = useRouter();
 
-  useEffect(() => {
-    if (open) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setName(recipe.name);
-
-      setWeight(
-        recipe.totalWeightG != null ? String(Math.round(recipe.totalWeightG)) : ""
-      );
-
-      setServings(recipe.servings != null ? String(recipe.servings) : "");
-
-      setError(null);
-    }
-  }, [open, recipe]);
-
   function onSave() {
+    if (pending) return;
     setError(null);
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -871,39 +987,38 @@ function EditRecipeMetaDialog({
       return;
     }
     // Blank weight means "derive from ingredient sum".
-    let w: number | null = null;
-    if (weight.trim() !== "") {
-      const parsed = parseFloat(weight);
-      if (!Number.isFinite(parsed) || parsed <= 0) {
-        setError("Total weight must be a positive number.");
-        return;
-      }
-      w = parsed;
+    const w = weight.trim() === "" ? null : parseRecipeGrams(weight);
+    if (w === null && weight.trim() !== "") {
+      setError(
+        `Total weight must be a number up to ${MAX_RECIPE_GRAMS.toLocaleString()} g.`
+      );
+      return;
     }
-    const s = servings.trim() === "" ? null : parseFloat(servings);
-    if (s != null && (!Number.isFinite(s) || s <= 0)) {
-      setError("Servings must be a positive number.");
+    const s = servings.trim() === "" ? null : (parseNumber(servings) ?? NaN);
+    if (s !== null && !(round1(s) > 0 && s <= MAX_RECIPE_SERVINGS)) {
+      setError(`Servings must be a number up to ${MAX_RECIPE_SERVINGS}.`);
       return;
     }
 
-    startTransition(async () => {
-      try {
-        await updateRecipe(recipe.id, {
+    save(
+      () =>
+        updateRecipe(recipe.id, {
           name: trimmedName,
           totalWeightG: w,
           servings: s,
-        });
-        router.refresh();
-        onClose();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Couldn't save");
+        }),
+      {
+        onSuccess: () => {
+          onSaved(trimmedName);
+          router.refresh();
+          onClose();
+        },
       }
-    });
+    );
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="rounded-2xl sm:max-w-md">
+    <>
         <DialogTitle className="text-base font-semibold">
           Edit recipe
         </DialogTitle>
@@ -918,6 +1033,7 @@ function EditRecipeMetaDialog({
             </Label>
             <Input
               id="r-edit-name"
+              maxLength={MAX_RECIPE_NAME}
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
@@ -986,8 +1102,7 @@ function EditRecipeMetaDialog({
             </Button>
           </div>
         </div>
-      </DialogContent>
-    </Dialog>
+    </>
   );
 }
 
@@ -1000,17 +1115,12 @@ function DeleteRecipeDialog({
   recipeId: number;
   onClose: () => void;
 }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
   const router = useRouter();
 
   function onConfirm() {
-    startTransition(async () => {
-      try {
-        await deleteRecipe(recipeId);
-        router.replace("/recipes");
-      } catch (err) {
-        console.error(err);
-      }
+    save(() => deleteRecipe(recipeId), {
+      onSuccess: () => router.replace("/recipes"),
     });
   }
 
@@ -1045,44 +1155,3 @@ function DeleteRecipeDialog({
     </Dialog>
   );
 }
-
-function Stat({
-  label,
-  value,
-  unit,
-  emphasis,
-}: {
-  label: string;
-  value: number;
-  unit?: string;
-  emphasis?: boolean;
-}) {
-  return (
-    <div className="text-center">
-      <div
-        className={cn(
-          "tabular-nums tracking-tight",
-          emphasis ? "text-xl font-semibold" : "text-base font-medium"
-        )}
-      >
-        {value}
-        {unit && (
-          <span className="ml-0.5 text-xs font-normal text-muted-foreground">
-            {unit}
-          </span>
-        )}
-      </div>
-      <div className="text-xs font-medium text-muted-foreground">
-        {label}
-      </div>
-    </div>
-  );
-}
-
-function formatServings(n: number): string {
-  const rounded = round1(n);
-  if (rounded === 1) return "1 serving";
-  return `${rounded} servings`;
-}
-
-

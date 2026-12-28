@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ArrowUpCircle, X } from "lucide-react";
 
+import { BottomBanner } from "@/components/bottom-banner";
 import { whenNativeReady } from "@/lib/native";
 
 const DISMISS_KEY = "kcals.update-dismissed"; // stores the dismissed versionCode
@@ -72,31 +73,29 @@ export function AppUpdate() {
   };
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]">
-      <div className="pointer-events-auto mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-primary/30 bg-card/95 px-4 py-2.5 shadow-card-lg backdrop-blur">
-        <ArrowUpCircle className="h-5 w-5 shrink-0 text-primary" />
-        <div className="min-w-0 flex-1 text-xs leading-tight">
-          <p className="font-medium">Update available</p>
-          <p className="truncate text-muted-foreground">
-            A newer version of kcals is ready — installs over the current one.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={update}
-          className="inline-flex shrink-0 items-center rounded-full bg-grad-primary px-3.5 py-1.5 text-[11px] font-semibold text-primary-foreground shadow-glow transition-transform active:translate-y-px"
-        >
-          Update
-        </button>
-        <button
-          type="button"
-          onClick={dismiss}
-          aria-label="Dismiss"
-          className="shrink-0 rounded-full p-1 text-muted-foreground/70 transition-colors hover:text-foreground"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+    <BottomBanner className="border-primary/30">
+      <ArrowUpCircle className="h-5 w-5 shrink-0 text-primary" />
+      <div className="min-w-0 flex-1 text-xs leading-tight">
+        <p className="font-medium">Update available</p>
+        <p className="truncate text-muted-foreground">
+          A newer version of kcals is ready — installs over the current one.
+        </p>
       </div>
-    </div>
+      <button
+        type="button"
+        onClick={update}
+        className="inline-flex shrink-0 items-center rounded-full bg-grad-primary px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-glow transition-transform active:translate-y-px"
+      >
+        Update
+      </button>
+      <button
+        type="button"
+        onClick={dismiss}
+        aria-label="Dismiss"
+        className="shrink-0 rounded-full p-2 text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </BottomBanner>
   );
 }

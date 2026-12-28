@@ -47,7 +47,9 @@ export async function sendInviteEmail({
   const r = client();
   if (!r) return { sent: false, reason: "not-configured" };
 
-  const friendly = inviterName?.trim() || inviterEmail;
+  // The name is whatever the sender's account says. One short line of it.
+  const friendly =
+    inviterName?.replace(/\s+/g, " ").trim().slice(0, 60) || inviterEmail;
   const subject = `${friendly} invited you to share calories on kcals`;
 
   try {
@@ -83,7 +85,7 @@ function renderText({
   return [
     `${friendly} (${inviterEmail}) invited you to share daily calories on kcals.`,
     ``,
-    `You'll both see each other's calorie goals, macros, and meals — read-only.`,
+    `If you accept, you'll both see each other's calorie goals, macros, meals and recipes, read-only. Your weight stays private unless you turn on sharing it in Settings.`,
     ``,
     `Accept the invite: ${url}`,
     ``,
@@ -111,7 +113,7 @@ function renderHtml({
       <div style="font-size:24px;font-weight:600;letter-spacing:-0.02em;background:linear-gradient(180deg,#84cc16,#10b981);-webkit-background-clip:text;background-clip:text;color:transparent;">kcals</div>
       <h1 style="font-size:18px;font-weight:600;margin:24px 0 8px;">${escapeHtml(friendly)} wants to share their calories with you</h1>
       <p style="margin:0 0 20px;color:#555;font-size:14px;line-height:1.5;">
-        On kcals you'll both see each other's daily calorie goals, macros, and meals — read-only. No edits, no notifications, just a peek at the day.
+        If you accept, you'll both see each other's calorie goals, macros, meals and recipes, read-only. Your weight stays private unless you turn on sharing it in Settings.
       </p>
       <p style="margin:0 0 24px;">
         <a href="${escapeAttr(url)}" style="display:inline-block;padding:10px 18px;background:#111;color:#fff;text-decoration:none;border-radius:9999px;font-size:14px;font-weight:500;">Accept invite</a>

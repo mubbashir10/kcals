@@ -199,6 +199,7 @@ export function DayDashboard({
                 delta7dKg={stats.delta7dKg}
                 units={units}
                 timezone={tz}
+                dayKey={isToday ? null : dayKey}
               />
             ) : null;
             const activityNode = showActivity ? (

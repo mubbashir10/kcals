@@ -16,6 +16,21 @@ loadDotenv({ path: ".env.local", override: false });
 const url =
   process.env["DATABASE_URL_UNPOOLED"] || process.env["DATABASE_URL"];
 
+// .env.local holds the production database, and these commands rewrite or empty
+// whatever they're pointed at. Point them at a local one instead:
+//   DATABASE_URL_UNPOOLED=postgresql://localhost/kcals_dev pnpm db:migrate
+// Production only ever gets reviewed migrations, through `pnpm db:deploy`.
+const command = process.argv.slice(2).join(" ");
+if (/\bmigrate (dev|reset)\b|\bdb push\b/.test(command)) {
+  const host = url ? new URL(url).hostname : "";
+  if (!["localhost", "127.0.0.1", "[::1]", ""].includes(host)) {
+    throw new Error(
+      `Refusing to run "prisma ${command}" against ${host}. ` +
+        "Set DATABASE_URL_UNPOOLED to a local database for this command."
+    );
+  }
+}
+
 export default defineConfig({
   schema: "prisma/schema.prisma",
   migrations: {

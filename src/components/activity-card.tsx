@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import {
   Activity,
   Dumbbell,
@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useSave } from "@/lib/use-save";
 import { looseInt, parseOptionalInt } from "@/lib/utils";
 import { activeKcal } from "@/lib/tdee";
 import { clearActivity, upsertActivity } from "@/app/actions/activity";
@@ -81,6 +82,7 @@ export function ActivityCard({
   dayKey = null,
 }: ActivityCardProps) {
   const [open, setOpen] = useState(false);
+  const [, save] = useSave();
   const logged = today != null;
   // `dayKey` is null on the home page (today) and a specific day elsewhere.
   const isToday = dayKey == null;
@@ -120,9 +122,7 @@ export function ActivityCard({
                 )}
               </DropdownMenuItem>
               <DropdownMenuItem
-                onClick={async () => {
-                  await setWidgetState("activity", "hidden");
-                }}
+                onClick={() => save(() => setWidgetState("activity", "hidden"))}
                 className="cursor-pointer rounded-lg text-sm"
               >
                 <EyeOff className="mr-2 h-3.5 w-3.5 opacity-70" />
@@ -131,9 +131,11 @@ export function ActivityCard({
               {logged && (
                 <DropdownMenuItem
                   variant="destructive"
-                  onClick={async () => {
-                    await clearActivity(dayKey);
-                  }}
+                  onClick={() =>
+                    save(() => clearActivity(dayKey), {
+                      success: "Activity cleared",
+                    })
+                  }
                   className="cursor-pointer rounded-lg text-sm"
                 >
                   <Trash2 className="mr-2 h-3.5 w-3.5 opacity-70" />
@@ -366,17 +368,15 @@ function LogActivityForm({
   const [totalKcal, setTotalKcal] = useState<string>(() =>
     today?.activeKcal != null ? String(today.activeKcal) : ""
   );
-  const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [error, setError] = useState<{ field?: string; message: string } | null>(
+    null
+  );
+  const [pending, run] = useSave();
 
-  function save(input: Parameters<typeof upsertActivity>[1]) {
-    startTransition(async () => {
-      try {
-        await upsertActivity(dayKey, input);
-        onSaved();
-      } catch {
-        setError("Couldn't save. Try again.");
-      }
+  function save(action: () => Promise<unknown>) {
+    run(action, {
+      onSuccess: onSaved,
+      onError: () => setError({ message: "Couldn't save. Try again." }),
     });
   }
 
@@ -385,11 +385,17 @@ function LogActivityForm({
     if (source === "total") {
       const k = parseOptionalInt(totalKcal, 10000);
       if (k === "invalid") {
-        setError("Active calories must be between 0 and 10,000.");
+        setError({
+          field: "activity-kcal",
+          message: "Active calories must be between 0 and 10,000.",
+        });
         return;
       }
       if (k == null) {
-        setError("Enter a total, or switch to From activity.");
+        setError({
+          field: "activity-kcal",
+          message: "Enter a total, or switch to From activity.",
+        });
         return;
       }
       // The total and nothing else. A number typed by hand is the whole of
@@ -398,17 +404,48 @@ function LogActivityForm({
       // "Logged by hand": it isn't part of the burn and nobody entered it as
       // part of this answer. The sync still writes steps alongside its own
       // total, because it actually measured them.
-      save({ steps: null, liftingMin: null, cardioMin: null, activeKcal: k });
+      save(() =>
+        upsertActivity(dayKey, {
+          steps: null,
+          liftingMin: null,
+          cardioMin: null,
+          activeKcal: k,
+        })
+      );
       return;
     }
     const s = parseOptionalInt(steps, 200000);
     const lm = parseOptionalInt(liftingMin, 600);
     const cm = parseOptionalInt(cardioMin, 600);
-    if (s === "invalid" || lm === "invalid" || cm === "invalid") {
-      setError("One of the values is out of range.");
+    if (s === "invalid") {
+      setError({
+        field: "activity-steps",
+        message: "Steps must be between 0 and 200,000.",
+      });
       return;
     }
-    save({ steps: s, liftingMin: lm, cardioMin: cm, activeKcal: null });
+    if (lm === "invalid" || cm === "invalid") {
+      setError({
+        field: lm === "invalid" ? "activity-lift" : "activity-cardio",
+        message: `${lm === "invalid" ? "Lifting" : "Cardio"} must be between 0 and 600 minutes.`,
+      });
+      return;
+    }
+    // Nothing entered says nothing about the day, so it goes back to the
+    // typical day and stays open to the watch. Saved as a hand-entered day it
+    // would shut the sync out with no numbers to show for it.
+    if (s == null && lm == null && cm == null) {
+      save(() => clearActivity(dayKey));
+      return;
+    }
+    save(() =>
+      upsertActivity(dayKey, {
+        steps: s,
+        liftingMin: lm,
+        cardioMin: cm,
+        activeKcal: null,
+      })
+    );
   }
 
   // What the movement on screen is worth, live — the same function the day's
@@ -423,10 +460,11 @@ function LogActivityForm({
   return (
     <>
       <DialogTitle className="text-base font-semibold">
-        Log today&apos;s activity
+        {dayKey == null ? "Log today's activity" : "Log this day's activity"}
       </DialogTitle>
       <DialogDescription className="text-xs text-muted-foreground">
-        Sets what today cost you, and the calorie target that follows from it.
+        Sets what {dayKey == null ? "today" : "this day"} cost you, and the
+        calorie target that follows from it.
       </DialogDescription>
 
       <div className="mt-4 space-y-4">
@@ -434,13 +472,18 @@ function LogActivityForm({
           <Label className="text-xs font-medium text-muted-foreground">
             Active burn
           </Label>
-          <div className="inline-flex w-full rounded-full bg-muted p-1">
+          <div
+            role="group"
+            aria-label="Active burn"
+            className="inline-flex w-full rounded-full bg-muted p-1"
+          >
             {SOURCES.map((opt) => {
               const active = source === opt.value;
               return (
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => {
                     setError(null);
                     setSource(opt.value);
@@ -463,6 +506,7 @@ function LogActivityForm({
           <>
             <NumberField
               id="activity-steps"
+               invalid={error?.field === "activity-steps"}
               label="Steps"
               suffix="steps"
               placeholder={(defaults.stepsPerDay ?? 8000).toLocaleString()}
@@ -472,6 +516,7 @@ function LogActivityForm({
             <div className="grid grid-cols-2 gap-3">
               <NumberField
                 id="activity-lift"
+               invalid={error?.field === "activity-lift"}
                 label="Lifting"
                 suffix="min"
                 placeholder="0"
@@ -480,6 +525,7 @@ function LogActivityForm({
               />
               <NumberField
                 id="activity-cardio"
+               invalid={error?.field === "activity-cardio"}
                 label="Cardio"
                 suffix="min"
                 placeholder="0"
@@ -508,13 +554,14 @@ function LogActivityForm({
           <>
             <NumberField
               id="activity-kcal"
+               invalid={error?.field === "activity-kcal"}
               label="Active calories"
               suffix="kcal"
               placeholder="450"
               value={totalKcal}
               onChange={setTotalKcal}
             />
-            <p className="text-[11px] text-muted-foreground/70">
+            <p className="text-[11px] text-muted-foreground">
               The number your watch gives you, used as-is — nothing is estimated
               on top of it.
             </p>
@@ -522,8 +569,12 @@ function LogActivityForm({
         )}
 
         {error && (
-          <p className="text-xs text-destructive" role="alert">
-            {error}
+          <p
+            id="activity-error"
+            className="text-xs text-destructive"
+            role="alert"
+          >
+            {error.message}
           </p>
         )}
 
@@ -553,6 +604,7 @@ function NumberField({
   placeholder,
   value,
   onChange,
+  invalid,
 }: {
   id: string;
   label: string;
@@ -560,6 +612,7 @@ function NumberField({
   placeholder: string;
   value: string;
   onChange: (next: string) => void;
+  invalid: boolean;
 }) {
   return (
     <div className="space-y-2">
@@ -573,6 +626,8 @@ function NumberField({
         <Input
           id={id}
           inputMode="numeric"
+          aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? "activity-error" : undefined}
           placeholder={placeholder}
           value={value}
           onChange={(e) => onChange(e.target.value)}

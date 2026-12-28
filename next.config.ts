@@ -12,9 +12,6 @@ const nextConfig: NextConfig = {
     // Lets us use React's <ViewTransition> for native-feeling page
     // transitions on navigation. See app/layout.tsx + globals.css.
     viewTransition: true,
-    // Tree-shakes icon imports so each lucide icon adds ~100 bytes
-    // instead of pulling the whole pack.
-    optimizePackageImports: ["lucide-react"],
   },
   async rewrites() {
     return [
@@ -75,13 +72,20 @@ const nextConfig: NextConfig = {
           { key: "Access-Control-Max-Age", value: "86400" },
         ],
       })),
-      // The OAuth consent screen must never render inside someone else's
-      // frame, or a page could overlay it and steal the click on Allow.
+      // Every page. No framing above all: a page that could overlay the OAuth
+      // consent screen could steal the click on Allow.
       {
-        source: "/oauth/:path*",
+        source: "/:path*",
         headers: [
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+          {
+            // The camera is for "Scan a label".
+            key: "Permissions-Policy",
+            value: "camera=(self), microphone=(), geolocation=()",
+          },
         ],
       },
     ];

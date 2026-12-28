@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { MoreHorizontal, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 
@@ -25,6 +25,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { deleteCustomFood } from "@/app/actions/custom-foods";
+import { useSave } from "@/lib/use-save";
 
 export type CustomFoodListItemData = EditableCustomFood & {
   source: "USER" | "AI";
@@ -67,7 +68,7 @@ export function CustomFoodListItem({ food }: { food: CustomFoodListItemData }) {
 
       <DropdownMenu>
         <DropdownMenuTrigger
-          aria-label="Food options"
+          aria-label={`Options for ${food.name}`}
           className="inline-flex w-9 shrink-0 items-center justify-center rounded-r-2xl text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 aria-expanded:bg-muted"
         >
           <MoreHorizontal className="h-4 w-4" />
@@ -126,18 +127,17 @@ function DeleteDialog({
   food: CustomFoodListItemData;
   onClose: () => void;
 }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
   const router = useRouter();
 
   function onConfirm() {
-    startTransition(async () => {
-      try {
-        await deleteCustomFood(food.id);
+    save(() => deleteCustomFood(food.id), {
+      onSuccess: () => {
         router.refresh();
         onClose();
-      } catch (err) {
-        console.error(err);
-      }
+      },
+      success: "Food deleted",
+      error: "Couldn't delete. Check your connection and try again.",
     });
   }
 
@@ -148,7 +148,7 @@ function DeleteDialog({
           Delete {food.name}?
         </DialogTitle>
         <DialogDescription className="text-xs text-muted-foreground">
-          Old diary rows logged from this food stay put — only the saved food
+          What you&apos;ve already logged stays in your diary; only the saved food
           is removed. It also disappears from search for everyone.
         </DialogDescription>
         <div className="mt-4 flex gap-2">

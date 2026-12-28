@@ -13,6 +13,12 @@ export type ResolvedTheme = "light" | "dark";
 
 const STORAGE_KEY = "theme";
 
+/** Each mode's --background (see globals.css), for the browser's own bar. */
+export const THEME_COLOR: Record<ResolvedTheme, string> = {
+  light: "#f5f4fb",
+  dark: "#000000",
+};
+
 type ThemeContextValue = {
   theme: Theme;
   resolvedTheme: ResolvedTheme;
@@ -75,6 +81,11 @@ function applyClass(resolved: ResolvedTheme) {
     root.classList.remove("dark");
     root.style.colorScheme = "light";
   }
+  // The layout's theme-color tags follow the system; the choice made in the app
+  // has to win, or a dark app sits under a pale browser bar.
+  document
+    .querySelectorAll('meta[name="theme-color"]')
+    .forEach((m) => m.setAttribute("content", THEME_COLOR[resolved]));
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {

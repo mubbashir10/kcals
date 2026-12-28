@@ -4,40 +4,43 @@
 // One item per request, fired in parallel by the client, so a slow lookup
 // (USDA, or the AI fallback) holds up its own row and nothing else.
 
-import { NextResponse } from "next/server";
-
+import {
+  apiUserId,
+  privateJson,
+  signedOut,
+} from "@/lib/api-route";
 import {
   matchParsedItem,
   normalizeParsedItem,
   ParsedItemSchema,
 } from "@/lib/ai-meal";
-import { requireUserId } from "@/lib/session";
 
 export async function POST(req: Request) {
-  const userId = await requireUserId();
+  const userId = await apiUserId();
+  if (!userId) return signedOut();
 
   let body: unknown;
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Bad request" }, { status: 400 });
+    return privateJson({ error: "Bad request" }, 400);
   }
 
   // Parsed through the schema the parser itself emits, so the caps and
   // defaults are stated once rather than restated at the boundary.
   const parsed = ParsedItemSchema.safeParse((body as { item?: unknown })?.item);
   if (!parsed.success) {
-    return NextResponse.json({ error: "Bad request" }, { status: 400 });
+    return privateJson({ error: "Bad request" }, 400);
   }
   const item = normalizeParsedItem(parsed.data);
 
   try {
-    return NextResponse.json(await matchParsedItem(userId, item));
+    return privateJson(await matchParsedItem(userId, item, req.signal));
   } catch (err) {
     console.error("[meals/resolve] failed", { query: item.query }, err);
     // The row is still usable — the client renders it unmatched and the
     // user picks a food by hand.
-    return NextResponse.json({
+    return privateJson({
       candidates: [],
       matchIndex: null,
       ai: null,

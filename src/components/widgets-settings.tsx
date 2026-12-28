@@ -1,6 +1,5 @@
 "use client";
 
-import { useTransition } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   Activity,
@@ -15,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { Card } from "@/components/ui/card";
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import { setCalorieDisplay, setWidgetState } from "@/app/actions/widgets";
 import type {
@@ -88,13 +88,11 @@ export function WidgetsSettings({ initial }: { initial: WidgetsSettingsProps }) 
 // The calorie ring is a fixed hero (not a hideable widget), but its
 // remaining/consumed default still lives here.
 function CalorieDisplayCard({ current }: { current: CalorieDisplayMode }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   function set(next: CalorieDisplayMode) {
     if (next === current) return;
-    startTransition(async () => {
-      await setCalorieDisplay(next);
-    });
+    save(() => setCalorieDisplay(next));
   }
 
   return (
@@ -104,6 +102,8 @@ function CalorieDisplayCard({ current }: { current: CalorieDisplayMode }) {
         <span className="text-sm font-medium">Calorie ring</span>
       </div>
       <div
+        role="group"
+        aria-label="Calorie ring shows"
         className={cn(
           "inline-flex w-full rounded-full bg-muted p-1",
           pending && "opacity-60"
@@ -115,6 +115,7 @@ function CalorieDisplayCard({ current }: { current: CalorieDisplayMode }) {
             <button
               key={value}
               type="button"
+              aria-pressed={active}
               onClick={() => set(value)}
               disabled={pending}
               className={cn(
@@ -147,13 +148,11 @@ function WidgetRow({
   accent: string;
   current: WidgetState;
 }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   function set(next: WidgetState) {
     if (next === current) return;
-    startTransition(async () => {
-      await setWidgetState(id, next);
-    });
+    save(() => setWidgetState(id, next));
   }
 
   return (
@@ -163,6 +162,8 @@ function WidgetRow({
         <span className="text-sm font-medium">{label}</span>
       </div>
       <div
+        role="group"
+        aria-label={label}
         className={cn(
           "inline-flex w-full rounded-full bg-muted p-1",
           pending && "opacity-60"
@@ -174,6 +175,7 @@ function WidgetRow({
             <button
               key={value}
               type="button"
+              aria-pressed={active}
               onClick={() => set(value)}
               disabled={pending}
               className={cn(

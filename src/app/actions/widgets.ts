@@ -2,6 +2,8 @@
 
 import { revalidatePath } from "next/cache";
 
+import { isUnits } from "@/lib/bmr";
+import { isTimeZone } from "@/lib/clock";
 import { db } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 import { revalidateDiary } from "@/lib/revalidate";
@@ -40,16 +42,18 @@ export async function setWidgetState(id: WidgetId, state: WidgetState) {
     throw new Error(`Invalid widget state: ${state}`);
   }
   const userId = await requireUserId();
-  const profile = await db.profile.findUnique({
-    where: { userId },
-    select: { widgetStates: true },
-  });
-  if (!profile) return;
-
-  const next = { ...parseWidgetStates(profile.widgetStates), [id]: state };
-  await db.profile.updateMany({
-    where: { userId },
-    data: { widgetStates: JSON.stringify(next) },
+  // All widgets share one JSON column. The row lock makes two quick toggles
+  // take turns; otherwise both read the same states and the second write drops
+  // the first.
+  await db.$transaction(async (tx) => {
+    const [row] = await tx.$queryRaw<{ widgetStates: string }[]>`
+      SELECT "widgetStates" FROM "Profile" WHERE "userId" = ${userId} FOR UPDATE`;
+    if (!row) return;
+    const next = { ...parseWidgetStates(row.widgetStates), [id]: state };
+    await tx.profile.update({
+      where: { userId },
+      data: { widgetStates: JSON.stringify(next) },
+    });
   });
   revalidatePath("/");
 }
@@ -67,6 +71,9 @@ export async function setMealSort(dir: MealSortDir) {
 }
 
 export async function setCalorieDisplay(mode: CalorieDisplayMode) {
+  if (mode !== "remaining" && mode !== "consumed") {
+    throw new Error(`Invalid calorie display: ${mode}`);
+  }
   const userId = await requireUserId();
   await db.profile.updateMany({
     where: { userId },
@@ -76,6 +83,7 @@ export async function setCalorieDisplay(mode: CalorieDisplayMode) {
 }
 
 export async function setUnits(units: UnitsPreference) {
+  if (!isUnits(units)) throw new Error(`Invalid units: ${units}`);
   const userId = await requireUserId();
   await db.profile.updateMany({
     where: { userId },
@@ -84,6 +92,18 @@ export async function setUnits(units: UnitsPreference) {
   revalidatePath("/");
   revalidatePath("/weight");
   revalidatePath("/settings");
+}
+
+/** Whether friends see your weight, and the maintenance figure worked out from it. */
+export async function setShareWeight(value: boolean) {
+  if (typeof value !== "boolean") throw new Error("Invalid value");
+  const userId = await requireUserId();
+  await db.profile.updateMany({
+    where: { userId },
+    data: { shareWeight: value },
+  });
+  revalidatePath("/settings");
+  revalidatePath("/friends/[id]", "page");
 }
 
 export async function setWeekStartDay(day: number) {
@@ -106,16 +126,7 @@ export async function setWeekStartDay(day: number) {
 // signed out) and only writes/revalidates on an actual change, so it's cheap to
 // call every session. There is no manual timezone setting anymore.
 export async function syncTimezone(tz: string) {
-  // IANA tz names are 1..64 chars of [A-Za-z0-9_+-/]; validate cheaply so we
-  // don't write garbage into the field that drives every date cutoff.
-  if (
-    typeof tz !== "string" ||
-    tz.length === 0 ||
-    tz.length > 64 ||
-    !/^[A-Za-z0-9_+\-/]+$/.test(tz)
-  ) {
-    return;
-  }
+  if (!isTimeZone(tz)) return;
   const session = await auth();
   const userId = session?.user?.id;
   if (!userId) return;
@@ -153,7 +164,8 @@ export async function setGoal(type: GoalType, pace: GoalPace | null) {
 // Breastfeeding settings. status drives the milk-cost bump added to TDEE;
 // stage is only meaningful while nursing (cleared otherwise so no stale
 // state lingers), and basis chooses full-cost ("maintain") vs the IOM
-// gentle-loss figure. See lib/lactation.ts.
+// gentle-loss figure. A null stage keeps the one already saved. See
+// lib/lactation.ts.
 export async function setLactation(
   status: LactationStatus,
   stage: LactationStage | null,
@@ -169,11 +181,15 @@ export async function setLactation(
     throw new Error(`Unknown lactation basis: ${basis}`);
   }
   const userId = await requireUserId();
+  const saved =
+    stage ??
+    (await db.profile.findUnique({ where: { userId }, select: { lactationStage: true } }))
+      ?.lactationStage;
   await db.profile.updateMany({
     where: { userId },
     data: {
       lactationStatus: status,
-      lactationStage: status === "none" ? null : stage ?? "0-6mo",
+      lactationStage: status === "none" ? null : saved ?? "0-6mo",
       lactationBasis: basis,
     },
   });
@@ -222,12 +238,13 @@ export async function setMacroGoal(
   if (!isMacroMode(mode)) {
     throw new Error(`Unknown macro mode: ${mode}`);
   }
-  // Custom requires a non-negative integer; clear out grams for auto/off so
-  // we never leave stale numbers behind.
-  const customG =
-    mode === "custom" && grams != null && grams >= 0 && grams < 2000
-      ? Math.round(grams)
-      : null;
+  // Reject rather than drop a figure we can't store: dropping it saved a
+  // "custom" goal with no number. Auto/off clear the grams so no stale number
+  // is left behind.
+  if (mode === "custom" && grams != null && !(grams >= 0 && grams < 2000)) {
+    throw new Error(`Invalid ${macro} goal: ${grams}`);
+  }
+  const customG = mode === "custom" && grams != null ? Math.round(grams) : null;
   const userId = await requireUserId();
   const fields = MACRO_FIELDS[macro];
   await db.profile.updateMany({

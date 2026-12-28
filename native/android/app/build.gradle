@@ -40,10 +40,11 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            // Debuggable so the WebView is inspectable (Chrome DevTools) and
-            // native logs aren't stripped — this is release-KEY signed, so it
-            // still installs as an in-place update over the old build.
-            debuggable true
+            // A debuggable app lets anyone with a cable read its session
+            // cookie, so published builds aren't. To inspect the WebView on a
+            // phone, build one with -PdebuggableRelease: it's signed with the
+            // same key, so it installs over the top.
+            debuggable project.hasProperty('debuggableRelease')
             if (keystorePropsFile.exists()) {
                 signingConfig signingConfigs.release
             }

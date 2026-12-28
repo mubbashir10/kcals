@@ -33,10 +33,10 @@ export async function GET() {
   const enabled = await healthSyncEnabled(userId);
   // The shell posts an icon only for an app missing from this list, so the
   // usual sync carries days alone.
-  return NextResponse.json({
-    enabled,
-    sources: enabled ? await healthSourceNames(userId) : [],
-  });
+  return NextResponse.json(
+    { enabled, sources: enabled ? await healthSourceNames(userId) : [] },
+    { headers: { "Cache-Control": "private, no-store" } }
+  );
 }
 
 export async function POST(req: NextRequest) {

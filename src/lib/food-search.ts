@@ -5,6 +5,8 @@
 //
 // Server-side only (touches the DB, USDA and Open Food Facts).
 
+import { after } from "next/server";
+
 import type { CustomFood } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { areFriends, friendRecipesOf } from "@/lib/friends";
@@ -16,11 +18,11 @@ import { round1 } from "@/lib/utils";
 import { per100gOf, roundNutrients } from "@/lib/nutrition";
 
 // Synthetic fdcId offset for Recipe rows in the search response. The
-// client uses fdcId as a React key; a CustomFood is mapped to -id (small
-// negatives), so we pick a deeper negative range to avoid collisions.
-// The actual recipeId is carried in the separate `recipeId` field — the
-// fdcId here is display-only and never sent back as a USDA reference.
-const RECIPE_FDC_OFFSET = -1_000_000_000;
+// client uses fdcId as a React key, so each source has a range of its own
+// (see openfoodfacts.ts). The actual recipeId is carried in the separate
+// `recipeId` field — the fdcId here is display-only, below int4's minimum so
+// persistableFdcId() nulls it on any write.
+const RECIPE_FDC_OFFSET = -8_000_000_000;
 
 // Synthetic fdcId floor for "Recently logged" rows (the user's own diary
 // history). Sits below int4's minimum so persistableFdcId() nulls it on
@@ -42,6 +44,8 @@ export type FoodSearchResult = UsdaFood & {
   recipeId?: number;
   ownerName?: string;
   friendRecipeId?: number;
+  /** The serving is the whole recipe, because it has no `servings` set. */
+  servingIsWhole?: boolean;
 };
 
 // Map a recipe (own or a friend's) to the shared Food row shape.
@@ -81,6 +85,7 @@ export function recipeToResult(
     },
     servingSizeG: defaultServingG,
     servingLabel: defaultServingG != null ? "1 serving" : null,
+    ...(totals.servingG == null ? { servingIsWhole: true } : {}),
     createdAtIso: r.createdAt.toISOString(),
   };
 }
@@ -135,19 +140,45 @@ export function customFoodToResult(c: CustomFood, userId: string): UsdaFood {
   };
 }
 
+// How long the external databases get. With hits of the user's own on hand the
+// wait is short: re-logging a food they eat every day shouldn't hang on USDA.
+// A late answer still lands in the cache, so the same search finds it next time.
+const EXTERNAL_WAIT_MS = 8_000;
+const EXTERNAL_WAIT_WITH_OWN_MS = 2_500;
+
+async function within(
+  rows: Promise<UsdaFood[]>,
+  deadline: number
+): Promise<UsdaFood[]> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now()));
+  });
+  const result = await Promise.race([rows, late]);
+  clearTimeout(timer);
+  if (result) return result;
+  after(() => rows.then(() => {}));
+  return [];
+}
+
+/** Longest search worth running; anything past it isn't a food name. */
+export const MAX_QUERY_CHARS = 100;
+
 /**
  * Every source, ranked "closest to the user first": foods they've logged
  * before → foods they saved → their recipes → friends' recipes → the
  * shared databases (curated local reference, then community customs, then
  * branded USDA/OFF) → AI-generated rows last.
  *
- * The two external sources degrade to [] on their own, so a throw out of
- * here means our own database is down.
+ * The two external sources degrade to [], whether they fail or are only slow,
+ * so a throw out of here means our own database is down.
  */
 export async function searchFoodLadder(
   userId: string,
-  q: string
+  query: string
 ): Promise<FoodSearchResult[]> {
+  const q = query.trim().slice(0, MAX_QUERY_CHARS);
+  const startedAt = Date.now();
   // Split the query on whitespace and AND-match each token against the
   // name. A plain `contains: q` was too rigid for local rows — "haleem
   // oat" would never match a recipe named "Oat Haleem" (USDA/OFF tolerate
@@ -157,6 +188,14 @@ export async function searchFoodLadder(
   const nameTokensAnd = tokens.map((t) => ({
     name: { contains: t, mode: "insensitive" as const },
   }));
+  // Foods carry a brand, and people type it: "Dawn multigrain bread" is name
+  // "Multigrain bread", brand "Dawn".
+  const foodTokensAnd = tokens.map((t) => ({
+    OR: [
+      { name: { contains: t, mode: "insensitive" as const } },
+      { brand: { contains: t, mode: "insensitive" as const } },
+    ],
+  }));
 
   // Curated local rows (whole foods + South Asian dishes) — synchronous,
   // zero-latency, brand-free. Surfaced ahead of USDA so a search for
@@ -164,26 +203,39 @@ export async function searchFoodLadder(
   // of branded products.
   const localFoods = searchLocalFoods(q);
 
+  // Both external sources are best-effort: each has its own uptime (USDA was
+  // misrouting ~40% of calls in Aug 2026), and letting one reject would take
+  // down the rows we own outright. Losing branded rows degrades search; losing
+  // the user's own food breaks it.
+  const degrade = (source: string) => (err: unknown) => {
+    console.error(`${source} search failed (degrading)`, err);
+    return [];
+  };
+  const usda = searchFoods(q, { pageSize: 20 }).catch(degrade("USDA"));
+  const off = searchOpenFoodFacts(q, { pageSize: 15 }).catch(
+    degrade("Open Food Facts")
+  );
+
   // The user's own diary history + recipes + Custom foods (community) +
-  // USDA + Open Food Facts in parallel. Recent diary rows lead the
+  // friends' recipes, alongside the external two. Recent diary rows lead the
   // result ladder so re-logging a food you already eat is the first,
   // zero-friction hit. OFF fills the gap for regional packaged brands
   // (e.g. Dawn, Olper's) that USDA doesn't carry. The AI fallback is not
   // part of this ladder — callers reach for it only once this comes back
   // empty (see /api/foods/search/ai and lib/ai-meal.ts).
-  const [recentLogged, usdaFoods, customFoods, offFoods, recipes, friendRecipes] =
+  const [recentLogged, customFoods, recipes, friendRecipes] =
     await Promise.all([
       // Foods this user has logged before. Exclude recipe-logged rows
       // (recipeId set — they resurface in the recipe group) and quick
       // calorie-only adds (grams 0 — no per-gram profile to rescale).
-      // Ordered newest-first; deduped by name below so each food shows
+      // Ordered newest-first; deduped by name and brand below so each food shows
       // once with its most-recent portion as the default serving.
       db.food.findMany({
         where: {
           meal: { userId },
           recipeId: null,
           grams: { gt: 0 },
-          AND: nameTokensAnd,
+          AND: foodTokensAnd,
         },
         orderBy: { loggedAt: "desc" },
         take: 80,
@@ -199,23 +251,11 @@ export async function searchFoodLadder(
           loggedAt: true,
         },
       }),
-      // USDA is best-effort, exactly like OFF below. It's an external
-      // dependency with its own uptime (it was misrouting ~40% of calls
-      // in Aug 2026), and letting it reject would take down the whole
-      // response — including the rows we own outright: the user's diary
-      // history, their saved foods, their recipes, and the curated local
-      // table. Losing branded USDA rows degrades search; losing the
-      // user's own food does not.
-      searchFoods(q, { pageSize: 20 }).catch((err) => {
-        console.error("USDA search failed (degrading)", err);
-        return [];
-      }),
       db.customFood.findMany({
-        where: { AND: nameTokensAnd },
+        where: { AND: foodTokensAnd },
         orderBy: { createdAt: "desc" },
         take: 20,
       }),
-      searchOpenFoodFacts(q, { pageSize: 15 }),
       db.recipe.findMany({
         where: { userId, AND: nameTokensAnd },
         orderBy: { createdAt: "desc" },
@@ -233,7 +273,8 @@ export async function searchFoodLadder(
   const recentResults: UsdaFood[] = [];
   const seenRecent = new Set<string>();
   for (const f of recentLogged) {
-    const key = f.name.trim().toLowerCase();
+    // Two brands of the same thing are two foods.
+    const key = `${f.name.trim()}|${f.brand?.trim() ?? ""}`.toLowerCase();
     if (seenRecent.has(key)) continue;
     seenRecent.add(key);
     // The query filters `grams: { gt: 0 }`, so a basis always exists.
@@ -268,6 +309,19 @@ export async function searchFoodLadder(
     else if (mapped.dataType === "MyFood") myFoodResults.push(mapped);
     else communityCustomResults.push(mapped);
   }
+
+  const hasOwn =
+    recentResults.length +
+      myFoodResults.length +
+      recipeAsResults.length +
+      friendRecipeResults.length >
+    0;
+  const deadline =
+    startedAt + (hasOwn ? EXTERNAL_WAIT_WITH_OWN_MS : EXTERNAL_WAIT_MS);
+  const [usdaFoods, offFoods] = await Promise.all([
+    within(usda, deadline),
+    within(off, deadline),
+  ]);
 
   return [
     ...recentResults,

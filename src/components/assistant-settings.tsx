@@ -1,12 +1,12 @@
 "use client";
 
-import { useTransition } from "react";
 import { Check, Copy, Plug } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { disconnectAssistant } from "@/app/actions/assistants";
 import { useCopy } from "@/lib/use-copy";
+import { useSave } from "@/lib/use-save";
 
 export type AssistantConnection = {
   id: string;
@@ -25,7 +25,7 @@ export function AssistantSettings({
   connections: AssistantConnection[];
 }) {
   const [copied, copy] = useCopy();
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   return (
     <Card className="rounded-2xl border-border/60 p-4 shadow-card">
@@ -51,6 +51,9 @@ export function AssistantSettings({
           {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
           {copied ? "Copied" : "Copy"}
         </Button>
+        <span role="status" className="sr-only">
+          {copied ? "Link copied" : ""}
+        </span>
       </div>
 
       <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
@@ -71,7 +74,13 @@ export function AssistantSettings({
                 variant="outline"
                 size="sm"
                 disabled={pending}
-                onClick={() => startTransition(() => disconnectAssistant(c.id))}
+                aria-label={`Disconnect ${c.name}`}
+                onClick={() =>
+                  save(() => disconnectAssistant(c.id), {
+                    success: `${c.name} disconnected`,
+                    error: "Couldn't disconnect. Check your connection and try again.",
+                  })
+                }
                 className="h-7 rounded-full px-3 text-xs"
               >
                 Disconnect

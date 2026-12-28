@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { ArrowLeft } from "lucide-react";
 
 import { AppLink } from "@/components/app-link";
@@ -5,6 +6,8 @@ import { db } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
 import type { Sex, Units } from "@/lib/bmr";
 import { SetupForm, type InitialProfile } from "./setup-form";
+
+export const metadata: Metadata = { title: "Profile" };
 
 export const dynamic = "force-dynamic";
 

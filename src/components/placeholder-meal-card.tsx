@@ -36,6 +36,7 @@ export function PlaceholderMealCard({
         >
           <Plus className="h-3 w-3" />
           Add food
+          <span className="sr-only"> to {name}</span>
         </AppLink>
       </div>
     </Card>

@@ -1,13 +1,16 @@
+import type { Metadata } from "next";
 import { ArrowLeft, TrendingDown, TrendingUp, Minus } from "lucide-react";
 
 import { AppLink } from "@/components/app-link";
 import { StatFigure } from "@/components/stat-figure";
 import { db } from "@/lib/db";
 import { requireProfile } from "@/lib/session";
-import { kgToLb, type Units } from "@/lib/bmr";
-import { dayKeyInTz, formatShortDateInTz } from "@/lib/clock";
+import { displayWeight, formatWeightDelta, type Units } from "@/lib/bmr";
+import { dayKeyInTz, formatShortDateInTz, shiftDayKey } from "@/lib/clock";
 import { loadDailyHistory } from "@/lib/daily-history";
-import { round1 } from "@/lib/utils";
+import { resolveGoal } from "@/lib/day-energy";
+import { weightChangeTone, type GoalType } from "@/lib/goal";
+import { weightDelta7dKg } from "@/lib/weight";
 import {
   dailyWeights,
   expectedSeries,
@@ -19,12 +22,19 @@ import {
   type WeightHistoryEntry,
 } from "@/components/weight-history";
 
+export const metadata: Metadata = { title: "Weight" };
 export const dynamic = "force-dynamic";
+
+const HISTORY_DAYS = 365;
 
 export default async function WeightPage() {
   const { userId, profile } = await requireProfile();
   const units = profile.units as Units;
   const tz = profile.timezone || "UTC";
+
+  const now = new Date();
+  const todayKey = dayKeyInTz(tz, now);
+  const { goalType } = resolveGoal(profile);
 
   // Independent — run together. loadDailyHistory (used only for the expected
   // line) parallelizes its own queries internally.
@@ -33,19 +43,16 @@ export default async function WeightPage() {
       where: { userId },
       orderBy: { loggedAt: "desc" },
     }),
-    loadDailyHistory(userId),
+    loadDailyHistory(userId, HISTORY_DAYS, now),
   ]);
 
   const latest = logs[0] ?? null;
-  const nowMs = new Date().getTime();
+  const current = latest && displayWeight(latest.weightKg, units);
 
   // Deltas vs N days ago — find the closest log on/before that date.
   function deltaSince(daysAgo: number): number | null {
-    if (!latest) return null;
-    const cutoff = new Date(nowMs - daysAgo * 24 * 60 * 60 * 1000);
-    const baseline = logs.find((l) => l.loggedAt <= cutoff);
-    if (!baseline) return null;
-    return latest.weightKg - baseline.weightKg;
+    const cutoff = new Date(now.getTime() - daysAgo * 24 * 60 * 60 * 1000);
+    return weightDelta7dKg(latest, logs.find((l) => l.loggedAt <= cutoff) ?? null);
   }
 
   const delta7d = deltaSince(7);
@@ -69,30 +76,24 @@ export default async function WeightPage() {
       weightKg: l.weightKg,
     }))
   );
-  const trendPoints = trendSeries(daily);
+  const trendPoints = trendSeries(daily, tz);
 
   // Expected: project from a weigh-in using each logged day's energy balance
   // (consumed − maintenance). Anchor at the earliest weigh-in that falls
   // INSIDE the history window — anchoring older would drop the energy balance
   // of the days before the window and skew the whole projection's baseline.
-  const historyStartKey =
-    history && history.entries.length > 0
-      ? history.entries.reduce(
-          (min, e) => (e.dayKey < min ? e.dayKey : min),
-          history.entries[0].dayKey
-        )
-      : null;
-  const anchor =
-    historyStartKey == null
-      ? null
-      : daily.find((d) => d.dayKey >= historyStartKey) ?? null;
+  const historyStartKey = shiftDayKey(todayKey, -HISTORY_DAYS);
+  const anchor = daily.find((d) => d.dayKey >= historyStartKey) ?? null;
   const expectedPoints =
     anchor && history
       ? expectedSeries({
           anchorDayKey: anchor.dayKey,
           anchorWeightKg: anchor.weightKg,
+          tz,
+          // Not today: a morning's food against a whole day's burn would dip
+          // the line every day until dinner.
           netByDay: history.entries
-            .filter((e) => e.hasFood)
+            .filter((e) => e.hasFood && e.dayKey < todayKey)
             .map((e) => ({
               dayKey: e.dayKey,
               netKcal: e.consumed.kcal - e.tdeeKcal,
@@ -123,28 +124,20 @@ export default async function WeightPage() {
           >
             <ArrowLeft className="h-4 w-4" />
           </AppLink>
-          <span className="text-sm font-semibold tracking-tight">Weight</span>
+          <h1 className="text-sm font-semibold tracking-tight">Weight</h1>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-6 py-8">
         <div className="mb-2">
-          <h1 className="text-xs font-medium text-muted-foreground">
+          <h2 className="text-xs font-medium text-muted-foreground">
             Current
-          </h1>
+          </h2>
           <div className="mt-1 flex items-baseline gap-3">
             <StatFigure
               size="5xl"
-              value={
-                latest
-                  ? round1(
-                      units === "imperial"
-                        ? kgToLb(latest.weightKg)
-                        : latest.weightKg
-                    ).toFixed(1)
-                  : "—"
-              }
-              unit={latest ? (units === "imperial" ? "lb" : "kg") : undefined}
+              value={current?.value ?? "—"}
+              unit={current?.unit}
             />
           </div>
           {latest && (
@@ -156,9 +149,9 @@ export default async function WeightPage() {
 
         {/* Deltas */}
         <div className="mt-6 grid grid-cols-3 gap-3">
-          <DeltaCard label="7-day" deltaKg={delta7d} units={units} />
-          <DeltaCard label="30-day" deltaKg={delta30d} units={units} />
-          <DeltaCard label="All time" deltaKg={deltaAll} units={units} />
+          <DeltaCard label="7-day" deltaKg={delta7d} units={units} goalType={goalType} />
+          <DeltaCard label="30-day" deltaKg={delta30d} units={units} goalType={goalType} />
+          <DeltaCard label="All time" deltaKg={deltaAll} units={units} goalType={goalType} />
         </div>
 
         {/* Chart */}
@@ -174,7 +167,7 @@ export default async function WeightPage() {
             timezone={tz}
           />
           {expectedPoints.length > 1 && (
-            <p className="mt-2 px-1 text-[11px] leading-relaxed text-muted-foreground/70">
+            <p className="mt-2 px-1 text-[11px] leading-relaxed text-muted-foreground">
               <span className="font-medium text-foreground/70">Expected</span>{" "}
               projects your logged calories against estimated maintenance
               (7700 kcal/kg). It assumes every day is logged and that the
@@ -190,7 +183,7 @@ export default async function WeightPage() {
             <h2 className="text-xs text-muted-foreground">
               History
             </h2>
-            <span className="text-[10px] tabular-nums text-muted-foreground/70">
+            <span className="text-[10px] tabular-nums text-muted-foreground">
               {logs.length} {logs.length === 1 ? "entry" : "entries"}
             </span>
           </div>
@@ -201,61 +194,42 @@ export default async function WeightPage() {
   );
 }
 
+const TONE_CLASS = {
+  good: "text-success",
+  bad: "text-destructive",
+  neutral: "text-muted-foreground",
+} as const;
+
 function DeltaCard({
   label,
   deltaKg,
   units,
+  goalType,
 }: {
   label: string;
   deltaKg: number | null;
   units: Units;
+  goalType: GoalType;
 }) {
-  const unit = units === "imperial" ? "lb" : "kg";
-  const value = deltaKg == null ? null : units === "imperial" ? kgToLb(deltaKg) : deltaKg;
-
-  const direction =
-    value == null
-      ? "none"
-      : Math.abs(value) < 0.05
-      ? "flat"
-      : value > 0
-      ? "up"
-      : "down";
+  const delta = deltaKg == null ? null : formatWeightDelta(deltaKg, units);
+  const tone =
+    deltaKg == null || delta?.direction === "flat"
+      ? "neutral"
+      : weightChangeTone(deltaKg, goalType);
 
   return (
     <div className="rounded-2xl border border-border/60 bg-card p-4 shadow-sm">
-      <div className="text-xs font-medium text-muted-foreground">
-        {label}
-      </div>
-      <div className="mt-2 flex items-center gap-1.5">
-        {value == null ? (
-          <span className="text-base text-muted-foreground">—</span>
+      <div className="text-xs font-medium text-muted-foreground">{label}</div>
+      <div className={`mt-2 flex items-center gap-1.5 ${TONE_CLASS[tone]}`}>
+        {delta == null ? (
+          <span className="text-base">—</span>
         ) : (
           <>
-            {direction === "down" && (
-              <TrendingDown className="h-3.5 w-3.5 text-success" />
-            )}
-            {direction === "up" && (
-              <TrendingUp className="h-3.5 w-3.5 text-destructive" />
-            )}
-            {direction === "flat" && (
-              <Minus className="h-3.5 w-3.5 text-muted-foreground" />
-            )}
-            <span
-              className={
-                "text-base font-semibold tabular-nums tracking-tight " +
-                (direction === "down"
-                  ? "text-success"
-                  : direction === "up"
-                  ? "text-destructive"
-                  : "text-muted-foreground")
-              }
-            >
-              {value > 0 ? "+" : value < 0 ? "−" : ""}
-              {round1(Math.abs(value)).toFixed(1)}
-              <span className="ml-0.5 text-xs font-normal text-muted-foreground">
-                {unit}
-              </span>
+            {delta.direction === "down" && <TrendingDown aria-hidden className="h-3.5 w-3.5" />}
+            {delta.direction === "up" && <TrendingUp aria-hidden className="h-3.5 w-3.5" />}
+            {delta.direction === "flat" && <Minus aria-hidden className="h-3.5 w-3.5" />}
+            <span className="text-base font-semibold tabular-nums tracking-tight">
+              {delta.signed}
             </span>
           </>
         )}

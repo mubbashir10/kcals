@@ -13,7 +13,13 @@ import { z } from "zod";
 import { isDayKey, isHhmm } from "@/lib/clock";
 import { db } from "@/lib/db";
 import type { MacroGoal } from "@/lib/macros";
-import { MAX_MACRO_G, MAX_MACRO_PER_100G, MAX_PORTION_GRAMS } from "@/lib/nutrition";
+import {
+  MAX_KCAL_PER_100G,
+  MAX_LOGGED_KCAL,
+  MAX_MACRO_G,
+  MAX_MACRO_PER_100G,
+  MAX_PORTION_GRAMS,
+} from "@/lib/nutrition";
 import { runAsUser } from "@/lib/session";
 import { round1 } from "@/lib/utils";
 
@@ -28,8 +34,8 @@ type ToolConfig<S extends StandardSchemaWithJSON> = {
  * Register a tool whose body runs as the user the bearer token belongs to —
  * so the server actions it calls see that user from requireUserId() (see
  * runAsUser in lib/session.ts). Whatever the body returns goes back as JSON;
- * whatever it throws goes back as a tool error the assistant can read and
- * correct, which is how the actions' own validation messages reach it.
+ * a refusal goes back as a tool error the assistant can read and correct,
+ * which is how the actions' own validation messages reach it.
  */
 export function defineTool<S extends StandardSchemaWithJSON>(
   server: McpServer,
@@ -47,12 +53,25 @@ export function defineTool<S extends StandardSchemaWithJSON>(
       const out = await runAsUser(userId, () => run(args, userId));
       return { content: [{ type: "text", text: JSON.stringify(out ?? { ok: true }) }] };
     } catch (err) {
-      return errorResult(err instanceof Error ? err.message : "Something went wrong");
+      const refusal = refusalMessage(err);
+      if (refusal == null) console.error(`[mcp] ${name} failed`, err);
+      return errorResult(refusal ?? "Something went wrong in kcals. Try again.");
     }
   };
   // registerTool's callback type is conditional on the schema, which TS can't
   // resolve for a generic S; the handler above is exactly its schema branch.
   server.registerTool(name, config, handler as never);
+}
+
+/**
+ * The message of a deliberate refusal, or null for a fault. Ours are always a
+ * plain `new Error("…")`; anything else (Prisma, a TypeError, Next's redirect
+ * signal) describes our internals, and tells the assistant nothing it can fix.
+ */
+function refusalMessage(err: unknown): string | null {
+  const plain =
+    err instanceof Error && err.constructor === Error && err.name === "Error";
+  return plain && !("digest" in err) && !("code" in err) ? err.message : null;
 }
 
 function errorResult(message: string): CallToolResult {
@@ -80,11 +99,11 @@ export const timeSchema = z
   .refine(isHhmm, "Use 24-hour HH:MM")
   .describe("Local time, 24-hour HH:MM");
 
-export const idSchema = z.number().int().positive();
+export const idSchema = z.number().int().positive().max(2_147_483_647);
 
 // Per-100g basis. Nothing edible beats pure fat's ~900 kcal per 100g.
 export const per100gSchema = z.object({
-  kcal: z.number().min(0).max(900),
+  kcal: z.number().min(0).max(MAX_KCAL_PER_100G),
   protein_g: z.number().min(0).max(MAX_MACRO_PER_100G).default(0),
   carbs_g: z.number().min(0).max(MAX_MACRO_PER_100G).default(0),
   fat_g: z.number().min(0).max(MAX_MACRO_PER_100G).default(0),
@@ -92,7 +111,7 @@ export const per100gSchema = z.object({
 
 // A portion's totals, as logged.
 const totalsFields = {
-  kcal: z.number().min(0).max(10000),
+  kcal: z.number().min(0).max(MAX_LOGGED_KCAL),
   protein_g: z.number().min(0).max(MAX_MACRO_G),
   carbs_g: z.number().min(0).max(MAX_MACRO_G),
   fat_g: z.number().min(0).max(MAX_MACRO_G),

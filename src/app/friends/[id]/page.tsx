@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { ArrowLeft, Flame, Weight } from "lucide-react";
 
@@ -21,6 +22,7 @@ import { getSession } from "@/lib/session";
 import { formatLongDateInTz } from "@/lib/clock";
 import { displayWeight, formatWeightDelta, type Units } from "@/lib/bmr";
 
+export const metadata: Metadata = { title: "Friend" };
 export const dynamic = "force-dynamic";
 
 export default async function FriendViewPage({
@@ -79,7 +81,7 @@ export default async function FriendViewPage({
         <div className="mb-8 flex items-center gap-4">
           <Avatar className="h-14 w-14 ring-1 ring-border">
             {friend.image && (
-              <AvatarImage src={friend.image} referrerPolicy="no-referrer" />
+              <AvatarImage src={friend.image} alt="" referrerPolicy="no-referrer" />
             )}
             <AvatarFallback className="bg-muted text-base font-semibold">
               {initial}
@@ -177,45 +179,49 @@ function FriendDayView({
         />
       </section>
 
-      <section className="mt-8 grid grid-cols-2 gap-3">
-        <Card className="rounded-2xl border-border/60 p-5 shadow-card">
-          <div className="mb-2 flex items-center gap-2.5">
-            <Flame className="h-4 w-4 shrink-0" style={{ color: metricColor.energy }} />
-            <span className="text-xs font-medium text-muted-foreground">
-              Maintenance
-            </span>
-          </div>
-          <StatFigure
-            size="2xl"
-            value={Math.round(tdee).toLocaleString()}
-            unit="kcal"
-          />
-          <div className="mt-1 text-[11px] text-muted-foreground">
-            Daily energy goal
-          </div>
-        </Card>
+      {/* Both or neither: maintenance is worked out from weight, so it would
+          give the weight away on its own. */}
+      {profile.shareWeight && (
+        <section className="mt-8 grid grid-cols-2 gap-3">
+          <Card className="rounded-2xl border-border/60 p-5 shadow-card">
+            <div className="mb-2 flex items-center gap-2.5">
+              <Flame className="h-4 w-4 shrink-0" style={{ color: metricColor.energy }} />
+              <span className="text-xs font-medium text-muted-foreground">
+                Maintenance
+              </span>
+            </div>
+            <StatFigure
+              size="2xl"
+              value={Math.round(tdee).toLocaleString()}
+              unit="kcal"
+            />
+            <div className="mt-1 text-[11px] text-muted-foreground">
+              Burned in a day
+            </div>
+          </Card>
 
-        <Card className="rounded-2xl border-border/60 p-5 shadow-card">
-          <div className="mb-2 flex items-center gap-2.5">
-            <Weight className="h-4 w-4 shrink-0" style={{ color: metricColor.weight }} />
-            <span className="text-xs font-medium text-muted-foreground">
-              Weight
-            </span>
-          </div>
-          {weight ? (
-            <>
-              <StatFigure size="2xl" value={weight.value} unit={weight.unit} />
-              <div className="mt-1 text-[11px] text-muted-foreground tabular-nums">
-                {delta7dKg === null
-                  ? "Single log so far"
-                  : `${formatWeightDelta(delta7dKg, units).signed} this week`}
-              </div>
-            </>
-          ) : (
-            <div className="text-sm text-muted-foreground">No logs yet</div>
-          )}
-        </Card>
-      </section>
+          <Card className="rounded-2xl border-border/60 p-5 shadow-card">
+            <div className="mb-2 flex items-center gap-2.5">
+              <Weight className="h-4 w-4 shrink-0" style={{ color: metricColor.weight }} />
+              <span className="text-xs font-medium text-muted-foreground">
+                Weight
+              </span>
+            </div>
+            {weight ? (
+              <>
+                <StatFigure size="2xl" value={weight.value} unit={weight.unit} />
+                <div className="mt-1 text-[11px] text-muted-foreground tabular-nums">
+                  {delta7dKg === null
+                    ? "No change to compare yet"
+                    : `${formatWeightDelta(delta7dKg, units).signed} this week`}
+                </div>
+              </>
+            ) : (
+              <div className="text-sm text-muted-foreground">No logs yet</div>
+            )}
+          </Card>
+        </section>
+      )}
 
       <section className="mt-12">
         <div className="mb-4 flex items-center justify-between">

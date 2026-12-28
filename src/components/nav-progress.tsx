@@ -14,6 +14,9 @@ import { usePathname, useSearchParams } from "next/navigation";
 //     snaps to 100% on commit before fading out. Matches Linear / GitHub.
 const SHOW_DELAY_MS = 100;
 const HIDE_DELAY_MS = 180;
+// A navigation that never commits (cancelled, or redirected back here) sends no
+// signal, so the bar gives up on its own.
+const MAX_VISIBLE_MS = 15_000;
 
 type Phase = "hidden" | "loading" | "finishing";
 
@@ -58,6 +61,12 @@ export function NavProgress() {
 
     hideTimer.current = setTimeout(() => setPhase("hidden"), HIDE_DELAY_MS);
   }, [routeKey]);
+
+  useEffect(() => {
+    if (phase !== "loading") return;
+    const t = setTimeout(() => setPhase("hidden"), MAX_VISIBLE_MS);
+    return () => clearTimeout(t);
+  }, [phase]);
 
   useEffect(() => {
     return () => {

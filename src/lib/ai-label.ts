@@ -11,7 +11,9 @@ import { generateObject } from "ai";
 import { google } from "@ai-sdk/google";
 import { z } from "zod";
 
+import { modelDeadline } from "@/lib/ai-food";
 import type { CustomFoodDraft } from "@/lib/custom-food";
+import { cleanLine } from "@/lib/food-format";
 import { roundN } from "@/lib/utils";
 
 const AI_LABEL_MODEL_ID = "gemini-3.1-flash-lite";
@@ -79,9 +81,11 @@ const LabelSchema = z.object({
  */
 export async function readLabel(
   image: Uint8Array,
-  mediaType: string
+  mediaType: string,
+  signal?: AbortSignal
 ): Promise<CustomFoodDraft | null> {
   const { object } = await generateObject({
+    abortSignal: modelDeadline(45_000, signal),
     model: google(AI_LABEL_MODEL_ID),
     schema: LabelSchema,
     schemaName: "NutritionLabel",
@@ -113,8 +117,8 @@ export async function readLabel(
     printed(object.energyKcal) ?? scaled(object.energyKj, 1 / KJ_PER_KCAL);
   if (!object.found || kcal == null) return null;
 
-  const name = object.name?.trim() ?? "";
-  const brand = object.brand?.trim() || null;
+  const name = cleanLine(object.name, 120);
+  const brand = cleanLine(object.brand, 120) || null;
   return {
     name,
     // A pack that is only its brand ("Cheerios") gets it back twice.
@@ -138,7 +142,7 @@ export async function readLabel(
 /** Drops a serving "name" that is only a number or a weight ("330ml"): the
  *  portion sheet would read "1 330ml = 330g". */
 function servingName(raw: string | null): string | null {
-  const label = raw?.trim();
+  const label = cleanLine(raw, 60);
   return label && !/^[\d.,\s]*(g|ml)?$/i.test(label) ? label : null;
 }
 

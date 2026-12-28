@@ -1,16 +1,17 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
+import { usePathname } from "next/navigation";
 import { Download, X } from "lucide-react";
 
+import { BottomBanner } from "@/components/bottom-banner";
 import { isNative } from "@/lib/native";
 import { useNativeReady } from "@/lib/use-native";
 
 const DISMISS_KEY = "kcals.getapp-dismissed";
 
 // Only nudge people who'd actually benefit: Android, in a real browser (not the
-// native shell, not an already-installed PWA), off the pages that already link
-// to /install, and not after they've dismissed it.
+// native shell, not an already-installed PWA), and not after they've dismissed it.
 function shouldShow(): boolean {
   if (typeof window === "undefined") return false;
   if (isNative()) return false;
@@ -19,8 +20,6 @@ function shouldShow(): boolean {
     return false;
   }
   if (!/Android/i.test(navigator.userAgent)) return false;
-  const path = window.location.pathname;
-  if (path === "/signin" || path.startsWith("/install")) return false;
   try {
     if (localStorage.getItem(DISMISS_KEY)) return false;
   } catch {
@@ -42,7 +41,11 @@ export function GetAppBanner() {
   const eligible = useSyncExternalStore(noSubscribe, shouldShow, () => false);
   const [dismissed, setDismissed] = useState(false);
 
-  if (native || !eligible || dismissed) return null;
+  const pathname = usePathname();
+  // These already link to /install.
+  const linksToInstall = pathname === "/signin" || pathname.startsWith("/install");
+
+  if (native || !eligible || dismissed || linksToInstall) return null;
 
   const dismiss = () => {
     try {
@@ -54,30 +57,28 @@ export function GetAppBanner() {
   };
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)]">
-      <div className="pointer-events-auto mx-auto flex max-w-md items-center gap-3 rounded-2xl border border-border/60 bg-card/95 px-4 py-2.5 shadow-card-lg backdrop-blur">
-        <div className="min-w-0 flex-1 text-xs leading-tight">
-          <p className="font-medium">Get the kcals app</p>
-          <p className="truncate text-muted-foreground">
-            Reminders, activity sync &amp; a faster, full-screen experience.
-          </p>
-        </div>
-        <a
-          href="/install"
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-grad-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground shadow-glow transition-transform active:translate-y-px"
-        >
-          <Download className="h-3 w-3" />
-          Get app
-        </a>
-        <button
-          type="button"
-          onClick={dismiss}
-          aria-label="Dismiss"
-          className="shrink-0 rounded-full p-1 text-muted-foreground/70 transition-colors hover:text-foreground"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+    <BottomBanner className="border-border/60">
+      <div className="min-w-0 flex-1 text-xs leading-tight">
+        <p className="font-medium">Get the kcals app</p>
+        <p className="truncate text-muted-foreground">
+          Reminders, activity sync &amp; a faster, full-screen experience.
+        </p>
       </div>
-    </div>
+      <a
+        href="/install"
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-grad-primary px-3 py-1.5 text-[11px] font-semibold text-white shadow-glow transition-transform active:translate-y-px"
+      >
+        <Download className="h-3 w-3" />
+        Get app
+      </a>
+      <button
+        type="button"
+        onClick={dismiss}
+        aria-label="Dismiss"
+        className="shrink-0 rounded-full p-2 text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </BottomBanner>
   );
 }

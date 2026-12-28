@@ -4,20 +4,21 @@ This folder is the **real native Android app** for kcals. It replaces the old
 TWA (`~/Desktop/kcals-android/`, a Chrome-in-a-frame shell) with a proper
 Capacitor app that has a native bridge.
 
-Everything here is self-contained and git-tracked with the web app; nothing in
-`src/` needs Capacitor to build for the web.
+Everything here is self-contained and git-tracked with the web app. The web side
+of the bridge is in `src/`, and imports the `@capacitor/*` packages from the root
+`package.json`: keep the versions the same in both.
 
 ## How it works (architecture)
 
 kcals is a full-stack Next.js app (server components, server actions, next-auth
-middleware, per-request Prisma) — it **can't be statically exported**. So this
+proxy, per-request Prisma) — it **can't be statically exported**. So this
 app runs in **remote-URL mode**:
 
 - `capacitor.config.ts` sets `server.url = https://kcals.app`. The native
   WebView loads the **live production site**, so app content auto-updates on
   every Vercel deploy — you rarely rebuild this shell.
 - On top of the WebView we add native plugins: splash, status bar, hardware
-  back button, keyboard, haptics, share, network/offline, external-link
+  back button, keyboard, haptics, network/offline, external-link
   handling, deep links, and push. All of this is wired from the web side in
   [`src/components/native/native-bridge.tsx`](../src/components/native/native-bridge.tsx),
   guarded so it no-ops for web/PWA users.
@@ -30,10 +31,12 @@ back via a one-time code:
 
 1. Tap **Continue with Google** → the bridge opens the **system browser** at
    `/native/auth/start` (not the WebView).
-2. `/native/auth/start` runs `signIn("google")` → real Google OAuth (allowed in
-   a real browser) → back to `/native/auth/finish`.
+2. `/native/auth/start` signs the browser out of kcals, so the login can't be
+   attached to whoever used it last, then runs `signIn("google")` → real Google
+   OAuth (allowed in a real browser) → back to `/native/auth/finish`.
 3. `/native/auth/finish` mints a single-use code (`NativeAuthCode`, 60s TTL) and
-   deep-links `kcals://auth-callback?code=…` into the app.
+   deep-links `kcals://auth-callback?code=…` into the app. The browser is
+   signed out again, so only the app stays signed in.
 4. The bridge catches the deep link (`@capacitor/app` `appUrlOpen`), closes the
    browser, and loads `/native/auth/consume?code=…` **inside the WebView**.
 5. `/native/auth/consume` burns the code and mints the same JWT session cookie
@@ -93,10 +96,8 @@ invite-accepted trigger). To turn it on you need Firebase:
 
 Notifications carry a `data.url`; tapping one deep-links to that in-app path.
 
-> Note: a signed-out phone keeps its device token until someone signs in
-> again. In practice the token re-points to the new user on their next login
-> (the `/api/push/register` upsert is keyed by token), and dead tokens are
-> pruned when FCM rejects them, so this self-heals. Fine for a family app.
+> Signing out drops the phone's device token; if that call fails it's retried on
+> the next launch. Dead tokens are pruned when FCM rejects them.
 
 ## Building a signed release APK
 
@@ -116,9 +117,11 @@ when prompted, pick `release`, and it produces
 keytool -genkey -v -keystore kcals-release.keystore \
   -alias kcals -keyalg RSA -keysize 2048 -validity 10000
 
-# 2. Reference it in android/keystore.properties (gitignored) and configure the
-#    release signingConfig in android/app/build.gradle, then:
+# 2. Reference it in android/keystore.properties (gitignored; build.gradle reads
+#    storeFile, storePassword, keyAlias and keyPassword from it), then:
 cd android && ./gradlew assembleRelease
+#    Add -PdebuggableRelease to inspect the WebView with Chrome DevTools. Never
+#    publish that build: anyone with a cable can read the session out of it.
 # → app/build/outputs/apk/release/app-release.apk
 ```
 

@@ -29,6 +29,10 @@ export default async function Home() {
   const incomingInvitesPromise = userEmail
     ? pendingInvitesForUser(userEmail)
     : Promise.resolve([]);
+  // Awaited further down. If one fails before then, this keeps it from being
+  // reported as unhandled; the await still throws it.
+  friendSummariesPromise.catch(() => {});
+  incomingInvitesPromise.catch(() => {});
 
   const stats = await loadDailyStats(userId, now);
   if (!stats) redirect("/setup");
@@ -60,7 +64,7 @@ export default async function Home() {
 
   // Real meals + today's default-meal placeholders, merged and time-sorted.
   // The query is skipped when the meals section is hidden.
-  const mealItems = await loadDayMealItems({
+  const mealItemsPromise = loadDayMealItems({
     userId,
     meals,
     dayKey: todayKey,
@@ -70,7 +74,8 @@ export default async function Home() {
     enabled: mealsState !== "hidden",
   });
 
-  const [friendSummaries, incomingInvites, weekSummary] = await Promise.all([
+  const [mealItems, friendSummaries, incomingInvites, weekSummary] = await Promise.all([
+    mealItemsPromise,
     friendSummariesPromise,
     incomingInvitesPromise,
     loadWeekSummary(userId, profile, null, now),

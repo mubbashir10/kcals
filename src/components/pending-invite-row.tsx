@@ -1,11 +1,11 @@
 "use client";
 
-import { useTransition } from "react";
 import { Check, Copy, Link2, Mail, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { cancelFriendInvite } from "@/app/actions/friends";
 import { useCopy } from "@/lib/use-copy";
+import { useSave } from "@/lib/use-save";
 
 export function PendingInviteRow({
   id,
@@ -18,20 +18,14 @@ export function PendingInviteRow({
   email: string | null;
   createdAt: string;
 }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
   const [copied, copyText] = useCopy();
 
   const url =
     typeof window !== "undefined"
       ? `${window.location.origin}/friends/accept/${token}`
       : `/friends/accept/${token}`;
-
-
-  function cancel() {
-    startTransition(async () => {
-      await cancelFriendInvite(id);
-    });
-  }
+  const which = email ? `the invite to ${email}` : "the share link";
 
   return (
     <div className="flex items-center gap-3 px-4 py-3">
@@ -51,10 +45,10 @@ export function PendingInviteRow({
         variant="outline"
         size="icon-sm"
         onClick={() => copyText(url)}
-        aria-label="Copy invite link"
+        aria-label={copied ? "Link copied" : `Copy the link for ${which}`}
       >
         {copied ? (
-          <Check className="h-3.5 w-3.5 text-emerald-500" />
+          <Check className="h-3.5 w-3.5 text-success" />
         ) : (
           <Copy className="h-3.5 w-3.5" />
         )}
@@ -63,9 +57,9 @@ export function PendingInviteRow({
         type="button"
         variant="ghost"
         size="icon-sm"
-        onClick={cancel}
+        onClick={() => save(() => cancelFriendInvite(id))}
         disabled={pending}
-        aria-label="Cancel invite"
+        aria-label={`Cancel ${which}`}
       >
         <X className="h-3.5 w-3.5" />
       </Button>

@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Check, X } from "lucide-react";
 
@@ -15,6 +16,7 @@ import { db } from "@/lib/db";
 import { areFriends, normEmail } from "@/lib/friends";
 import { getSession } from "@/lib/session";
 
+export const metadata: Metadata = { title: "Friend invite" };
 export const dynamic = "force-dynamic";
 
 export default async function AcceptInvitePage({
@@ -73,7 +75,7 @@ export default async function AcceptInvitePage({
     return (
       <Message
         title="Wrong account"
-        body={`This invite is for ${invite.email}. Sign out and sign back in with that Google account to accept.`}
+        body="This invite was sent to a different email address. Sign out, then sign in with that Google account to accept."
       />
     );
   }
@@ -101,7 +103,7 @@ export default async function AcceptInvitePage({
         <Card className="w-full rounded-2xl border-border/60 p-6 text-center shadow-card">
           <Avatar className="mx-auto h-16 w-16 ring-1 ring-border">
             {inviter.image && (
-              <AvatarImage src={inviter.image} referrerPolicy="no-referrer" />
+              <AvatarImage src={inviter.image} alt="" referrerPolicy="no-referrer" />
             )}
             <AvatarFallback className="bg-muted text-xl font-semibold">
               {initial}
@@ -112,7 +114,12 @@ export default async function AcceptInvitePage({
             {inviter.name ?? inviter.email}
           </h1>
           <p className="mt-1 text-xs text-muted-foreground">
-            wants to share their daily calories and goals with you
+            wants to be friends on kcals
+          </p>
+          <p className="mt-4 text-sm text-muted-foreground">
+            You&apos;ll both see each other&apos;s calorie goals, macros, meals
+            and recipes. Your weight stays private unless you share it in
+            Settings.
           </p>
 
           <form

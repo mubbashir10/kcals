@@ -19,6 +19,17 @@ export function ServiceWorkerRegister() {
       .catch(() => {
         // Non-fatal — nothing to clean up.
       });
+    // What the old worker cached outlives it, so drop that too.
+    if ("caches" in window) {
+      caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys.filter((k) => k.startsWith("kcals-")).map((k) => caches.delete(k))
+          )
+        )
+        .catch(() => {});
+    }
   }, []);
 
   return null;

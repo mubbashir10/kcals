@@ -1,6 +1,5 @@
 "use client";
 
-import { useTransition } from "react";
 import { EyeOff, MoreHorizontal } from "lucide-react";
 
 import {
@@ -10,6 +9,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import { setWidgetState } from "@/app/actions/widgets";
 import type { WidgetId } from "@/lib/widget-order";
@@ -21,25 +21,17 @@ import type { WidgetId } from "@/lib/widget-order";
 export function WidgetMenu({
   widgetId,
   label,
-  canHide = true,
   size = "md",
 }: {
   widgetId: WidgetId;
   // Used as the aria-label so screen readers can distinguish menus.
   label: string;
-  // Set false to remove the menu entirely (e.g. for a widget that must
-  // always be visible).
-  canHide?: boolean;
   size?: "sm" | "md";
 }) {
-  const [pending, startTransition] = useTransition();
-
-  if (!canHide) return null;
+  const [pending, save] = useSave();
 
   function hide() {
-    startTransition(async () => {
-      await setWidgetState(widgetId, "hidden");
-    });
+    save(() => setWidgetState(widgetId, "hidden"));
   }
 
   const triggerSize = size === "sm" ? "h-6 w-6" : "h-7 w-7";

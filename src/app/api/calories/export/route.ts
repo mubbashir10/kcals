@@ -1,16 +1,11 @@
 import { db } from "@/lib/db";
 import { dayKeyInTz, formatTimeInTz } from "@/lib/clock";
 import { getProfileTimezone } from "@/lib/clock.server";
+import { csvCell, csvResponse } from "@/lib/csv";
 import { requireUserId } from "@/lib/session";
 import { round1 } from "@/lib/utils";
 
 export const dynamic = "force-dynamic";
-
-// Quote a cell when it contains a comma, quote, or newline (food and brand
-// names can have any of these), doubling embedded quotes per RFC 4180.
-function csvCell(value: string): string {
-  return /[",\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
-}
 
 // Rich, food-level export — one row per logged food, the full fidelity we have
 // on disk. The counterpart import (date,kcal,...) is deliberately coarse; the
@@ -24,6 +19,7 @@ export async function GET() {
     orderBy: { loggedAt: "desc" },
     select: {
       name: true,
+      loggedAt: true,
       foods: {
         orderBy: { loggedAt: "asc" },
         select: {
@@ -34,7 +30,6 @@ export async function GET() {
           proteinG: true,
           carbsG: true,
           fatG: true,
-          loggedAt: true,
         },
       },
     },
@@ -42,12 +37,17 @@ export async function GET() {
 
   const rows: string[] = [];
   for (const meal of meals) {
+    // The meal's time, not the food row's: that one is when it was typed in,
+    // which for a backfilled day is a different date (see lib/food-day.ts).
+    const when = [
+      dayKeyInTz(tz, meal.loggedAt),
+      csvCell(formatTimeInTz(meal.loggedAt, tz)),
+      csvCell(meal.name ?? ""),
+    ];
     for (const f of meal.foods) {
       rows.push(
         [
-          dayKeyInTz(tz, f.loggedAt),
-          csvCell(formatTimeInTz(f.loggedAt, tz)),
-          csvCell(meal.name ?? ""),
+          ...when,
           csvCell(f.name),
           csvCell(f.brand ?? ""),
           round1(f.grams),
@@ -61,13 +61,5 @@ export async function GET() {
   }
 
   const header = "date,time,meal,food,brand,grams,kcal,protein_g,carbs_g,fat_g";
-  const csv = [header, ...rows].join("\n") + "\n";
-  const today = new Date().toISOString().slice(0, 10);
-
-  return new Response(csv, {
-    headers: {
-      "Content-Type": "text/csv; charset=utf-8",
-      "Content-Disposition": `attachment; filename="calories-${today}.csv"`,
-    },
-  });
+  return csvResponse([header, ...rows], `calories-${dayKeyInTz(tz)}.csv`);
 }

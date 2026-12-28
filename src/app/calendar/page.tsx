@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import {
   ArrowLeft,
   ArrowRight,
@@ -14,18 +15,19 @@ import { Progress } from "@/components/ui/progress";
 import { EqDayBalance } from "@/components/energy-equation";
 import { MarkerCalendar, type DayMarkerInput } from "@/components/marker-calendar";
 import { displayWeight, type Units } from "@/lib/bmr";
-import { dayKeyInTz, formatLongDateInTz, isDayKey, startOfDayForDayKey } from "@/lib/clock";
+import { dayKeyInTz, formatLongDateInTz, isDayKey, shiftDayKey, startOfDayForDayKey } from "@/lib/clock";
 import { metricColor } from "@/lib/metric-colors";
 import { percentOfGoal } from "@/lib/utils";
-import { formatMonthLabel, shiftDayKey, shiftMonth } from "@/lib/calendar-build";
+import { formatMonthLabel, shiftMonth } from "@/lib/calendar-build";
 import { loadDayMarkers } from "@/lib/calendar-data";
 import { loadDayDetail } from "@/lib/day-detail";
 import type { MacroGoal } from "@/lib/macros";
 import { requireProfile } from "@/lib/session";
 
+export const metadata: Metadata = { title: "Calendar" };
 export const dynamic = "force-dynamic";
 
-const MONTH_RE = /^\d{4}-\d{2}$/;
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 export default async function CalendarPage({
   searchParams,
@@ -36,7 +38,8 @@ export default async function CalendarPage({
   const { userId, profile } = await requireProfile();
   const tz = profile.timezone || "UTC";
   const units = profile.units as Units;
-  const todayKey = dayKeyInTz(tz, new Date());
+  const now = new Date();
+  const todayKey = dayKeyInTz(tz, now);
   const currentMonthKey = todayKey.slice(0, 7);
 
   // Selected day drives the summary card. Default to today; never the future.
@@ -44,9 +47,11 @@ export default async function CalendarPage({
     typeof d === "string" && isDayKey(d) && d <= todayKey ? d : todayKey;
 
   // Displayed month. Explicit `m` wins (month paging); otherwise the selected
-  // day's month.
+  // day's month. Never a future one.
   const monthKey =
-    typeof m === "string" && MONTH_RE.test(m) ? m : selectedKey.slice(0, 7);
+    typeof m === "string" && MONTH_RE.test(m) && m <= currentMonthKey
+      ? m
+      : selectedKey.slice(0, 7);
   const prevMonthKey = shiftMonth(monthKey, -1);
   const nextMonthKey = shiftMonth(monthKey, 1);
   const canGoNext = nextMonthKey <= currentMonthKey;
@@ -57,7 +62,7 @@ export default async function CalendarPage({
   const endKey = shiftDayKey(firstKey, 37);
   const [markersMap, detail] = await Promise.all([
     loadDayMarkers(userId, startKey, endKey, tz),
-    loadDayDetail(userId, profile, selectedKey),
+    loadDayDetail(userId, profile, selectedKey, now),
   ]);
 
   const markers: DayMarkerInput[] = Array.from(markersMap.values()).map((v) => ({
@@ -72,19 +77,24 @@ export default async function CalendarPage({
   let loggedFood = 0;
   let loggedWeight = 0;
   let loggedActivity = 0;
+  // The average leaves today out: it isn't over.
+  let averagedDays = 0;
   let totalKcal = 0;
   for (const v of markersMap.values()) {
     if (!v.dayKey.startsWith(monthPrefix)) continue;
     if (v.hasFood) {
       loggedFood += 1;
-      totalKcal += v.consumedKcal;
+      if (v.dayKey < todayKey) {
+        averagedDays += 1;
+        totalKcal += v.consumedKcal;
+      }
     }
     if (v.hasWeight) loggedWeight += 1;
     if (v.hasActivity) loggedActivity += 1;
   }
-  const avgKcal = loggedFood > 0 ? Math.round(totalKcal / loggedFood) : null;
+  const avgKcal = averagedDays > 0 ? Math.round(totalKcal / averagedDays) : null;
 
-  const monthLabel = formatMonthLabel(monthKey, tz);
+  const monthLabel = formatMonthLabel(monthKey);
 
   // Selected-day figures. Same equation the day page leads with, so this reads
   // as a preview of it rather than a second, differently-shaped truth.
@@ -171,7 +181,7 @@ export default async function CalendarPage({
           <MarkerCalendar
             monthKey={monthKey}
             markers={markers}
-            navigable={false}
+            todayKey={todayKey}
             selectHref
             selectedKey={selectedKey}
           />
@@ -321,12 +331,17 @@ function MacroRow({
         </span>
         <span className="text-sm tabular-nums">
           <span className="font-semibold">{value}</span>
-          <span className="text-muted-foreground/70">
+          <span className="text-muted-foreground">
             {tracked ? ` / ${goalG} g` : " g"}
           </span>
         </span>
       </div>
-      <Progress value={pct} indicatorColor={color} className="mt-1.5" />
+      <Progress
+        value={pct}
+        indicatorColor={color}
+        aria-label={tracked ? `${label} toward goal` : label}
+        className="mt-1.5"
+      />
     </div>
   );
 }
@@ -350,7 +365,7 @@ function MetricRow({
         {label}
       </span>
       <span className="text-sm tabular-nums">
-        {value ?? <span className="text-muted-foreground/50">—</span>}
+        {value ?? <span className="text-muted-foreground">—</span>}
       </span>
     </div>
   );

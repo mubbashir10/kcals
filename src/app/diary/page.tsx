@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { ArrowLeft, ChevronRight, Utensils } from "lucide-react";
 
 import { AppLink } from "@/components/app-link";
@@ -6,23 +7,36 @@ import { MealCard } from "@/components/meal-card";
 import { db } from "@/lib/db";
 import {
   dayKeyInTz,
-  dayKeyToNoonUtc,
   formatRelativeDateInTz,
+  noonOnDayInTz,
+  shiftDayKey,
+  startOfDayForDayKey,
 } from "@/lib/clock";
 import { normalizeMealSort } from "@/lib/widget-order";
 import { requireProfile } from "@/lib/session";
 
+export const metadata: Metadata = { title: "Food diary" };
 export const dynamic = "force-dynamic";
 
-// How far back to fetch. 180 days covers ~6 months of meals — enough to feel
-// like real history without dragging on the initial render. We'll add paging
-// only if it becomes a real problem.
-const DAYS = 180;
+// How far back to show: a month, then a month more per "Show older". Each meal
+// card carries its own menus and dialogs, so six months at once was thousands
+// of components to start up on a phone.
+const STEP_DAYS = 30;
+const MAX_DAYS = 180;
 
-export default async function DiaryPage() {
+export default async function DiaryPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ days?: string }>;
+}) {
+  const asked = Number((await searchParams).days);
+  const days =
+    Number.isInteger(asked) && asked >= STEP_DAYS ? Math.min(asked, MAX_DAYS) : STEP_DAYS;
+
   const { userId, profile } = await requireProfile();
   const tz = profile.timezone || "UTC";
-  const since = new Date(new Date().getTime() - DAYS * 86400_000);
+  // Whole days only, or the oldest one would show just its evening.
+  const since = startOfDayForDayKey(tz, shiftDayKey(dayKeyInTz(tz), -days));
 
   const meals = await db.meal.findMany({
     where: { userId, loggedAt: { gte: since } },
@@ -69,18 +83,18 @@ export default async function DiaryPage() {
           >
             <ArrowLeft className="h-4 w-4" />
           </AppLink>
-          <span className="text-sm font-semibold tracking-tight">
+          <h1 className="text-sm font-semibold tracking-tight">
             Food diary
-          </span>
+          </h1>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-6 py-8">
         {dayGroups.length === 0 ? (
           <Card className="rounded-2xl border-dashed border-border/60 bg-card/40 px-6 py-16 text-center shadow-none">
-            <Utensils className="mx-auto h-6 w-6 text-muted-foreground/50" />
+            <Utensils className="mx-auto h-6 w-6 text-muted-foreground" />
             <p className="mt-4 text-sm text-muted-foreground">
-              No meals logged in the last {DAYS} days.
+              No meals logged in the last {days} days.
             </p>
           </Card>
         ) : (
@@ -88,6 +102,19 @@ export default async function DiaryPage() {
             {dayGroups.map((group) => (
               <DaySection key={group.dayKey} group={group} timezone={tz} />
             ))}
+          </div>
+        )}
+        {days < MAX_DAYS && (
+          <div className="mt-10 text-center">
+            <AppLink
+              href={`/diary?days=${days + STEP_DAYS}`}
+              direction="none"
+              scroll={false}
+              prefetch={false}
+              className="text-xs font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+            >
+              Show older
+            </AppLink>
           </div>
         )}
       </main>
@@ -129,6 +156,7 @@ function DaySection({
       <div className="mb-3 flex items-baseline justify-between px-1">
         <AppLink
           href={`/day/${group.dayKey}`}
+          prefetch={false} // one per listed day
           aria-label={`Open ${dateLabel}`}
           className="group inline-flex items-baseline gap-1.5 rounded outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
         >
@@ -156,6 +184,6 @@ function DaySection({
 }
 
 function formatDayHeading(dayKey: string, tz: string): string {
-  return formatRelativeDateInTz(dayKeyToNoonUtc(dayKey), tz, { weekday: true });
+  return formatRelativeDateInTz(noonOnDayInTz(tz, dayKey), tz, { weekday: true });
 }
 

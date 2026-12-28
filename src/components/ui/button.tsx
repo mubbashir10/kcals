@@ -8,8 +8,10 @@ const buttonVariants = cva(
   {
     variants: {
       variant: {
+        // White, not primary-foreground: that one is for solid --primary, which
+        // is light enough in dark mode to need dark text. The gradient isn't.
         default:
-          "bg-primary bg-grad-primary text-primary-foreground hover:brightness-110",
+          "bg-primary bg-grad-primary text-white hover:brightness-110",
         outline:
           "border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
         secondary:

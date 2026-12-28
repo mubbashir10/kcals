@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 
@@ -9,9 +10,12 @@ import {
   isLactationBasis,
   isLactationStage,
   isLactationStatus,
+  lactationFloor,
 } from "@/lib/lactation";
 import { GoalSettings } from "@/components/goal-settings";
 import { LactationSettings } from "@/components/lactation-settings";
+
+export const metadata: Metadata = { title: "Goal" };
 
 export const dynamic = "force-dynamic";
 
@@ -20,8 +24,8 @@ export default async function GoalPage() {
 
   // TDEE = maintenance kcal; shown in the Maintain card and used as the
   // fallback target for Track mode when the user leaves the kcal field blank.
-  // The typical day, not today: picking a goal is a standing choice, and
-  // today's burn is still part forecast until today ends.
+  // The typical day, not today: picking a goal is a standing choice, and one
+  // day's activity shouldn't move it.
   const stats = await loadDailyStats(userId);
   // Onboarding must finish first.
   if (!stats) redirect("/setup");
@@ -63,6 +67,11 @@ export default async function GoalPage() {
             tdee: typical.tdee,
             bmr: bmr.kcal,
             effectiveTarget: typical.calorieGoal,
+            // Capped at maintenance, as computeEffectiveTarget does.
+            minTargetKcal: Math.min(
+              lactationFloor(profile),
+              Math.round(typical.tdee)
+            ),
             macros: {
               protein: {
                 mode: isMacroMode(profile.proteinGoalMode)

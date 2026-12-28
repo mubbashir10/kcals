@@ -11,7 +11,9 @@
 # Required env vars (set them before running, or pass via prompts):
 #   USDA_API_KEY          your FoodData Central key
 #
-# Re-running is safe: existing Neon project / Vercel link is reused.
+# Re-running is safe: the existing Neon project, Vercel link and AUTH_SECRET are
+# reused. The optional variables in .env.example (Gemini, Resend, Firebase,
+# NEXT_PUBLIC_APP_URL) aren't set here; add them in the Vercel dashboard.
 
 set -euo pipefail
 
@@ -101,19 +103,13 @@ DATABASE_URL_UNPOOLED="$(neonctl connection-string "$NEON_BRANCH" \
 green "Got connection strings (pooled + direct)."
 
 # ──────────────────────────────────────────────────────────────────────
-# 3. Prisma — generate initial migration (if none) and apply
+# 3. Prisma — apply migrations
 # ──────────────────────────────────────────────────────────────────────
 step "Prisma: migrate"
 
-export DATABASE_URL="$DATABASE_URL_UNPOOLED"
-
-if [ ! -d "$ROOT/prisma/migrations" ] || [ -z "$(ls -A "$ROOT/prisma/migrations" 2>/dev/null)" ]; then
-  yellow "No migrations yet — creating 'init' against Neon."
-  pnpm exec prisma migrate dev --name init
-else
-  green "Applying existing migrations."
-  pnpm exec prisma migrate deploy
-fi
+# prisma.config.ts reads DATABASE_URL_UNPOOLED. DATABASE_URL has to stay the
+# pooled one: it's uploaded below as what the running app connects with.
+DATABASE_URL_UNPOOLED="$DATABASE_URL_UNPOOLED" pnpm exec prisma migrate deploy
 
 pnpm exec prisma generate >/dev/null
 
@@ -134,7 +130,8 @@ fi
 # Add preview/development later via the dashboard if needed.
 set_vercel_env() {
   local key="$1" value="$2"
-  vercel env add "$key" production --value "$value" --force --yes >/dev/null
+  # On stdin, not as an argument: arguments are visible to every process.
+  printf '%s' "$value" | vercel env add "$key" production --force >/dev/null
 }
 
 yellow "Setting DATABASE_URL (pooled) on Vercel"
@@ -142,6 +139,12 @@ set_vercel_env "DATABASE_URL" "$DATABASE_URL"
 
 yellow "Setting DATABASE_URL_UNPOOLED on Vercel (for migrations)"
 set_vercel_env "DATABASE_URL_UNPOOLED" "$DATABASE_URL_UNPOOLED"
+
+# A variable from .env.local, without the quotes dotenv files allow around it.
+from_env_local() {
+  [ -f "$ROOT/.env.local" ] || return 0
+  sed -n "s/^$1=//p" "$ROOT/.env.local" | head -1 | sed -E "s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/"
+}
 
 # Resolve a value from env, then .env.local, then prompt.
 resolve_env() {
@@ -151,9 +154,10 @@ resolve_env() {
     echo "$current"
     return
   fi
-  if [ -f "$ROOT/.env.local" ] && grep -q "^${var}=" "$ROOT/.env.local"; then
+  current="$(from_env_local "$var")"
+  if [ -n "$current" ]; then
     yellow "Using $var from .env.local" >&2
-    grep "^${var}=" "$ROOT/.env.local" | head -1 | cut -d= -f2-
+    echo "$current"
     return
   fi
   read -r -p "$var: " value </dev/tty
@@ -163,17 +167,18 @@ resolve_env() {
 USDA_API_KEY="$(resolve_env USDA_API_KEY)"
 set_vercel_env "USDA_API_KEY" "$USDA_API_KEY"
 
-# Auth.js — generate AUTH_SECRET if not already set.
-AUTH_SECRET="${AUTH_SECRET:-}"
-if [ -z "$AUTH_SECRET" ] && [ -f "$ROOT/.env.local" ] && grep -q "^AUTH_SECRET=" "$ROOT/.env.local"; then
-  AUTH_SECRET="$(grep "^AUTH_SECRET=" "$ROOT/.env.local" | head -1 | cut -d= -f2-)"
-  yellow "Using AUTH_SECRET from .env.local"
+# Auth.js — every session is signed with AUTH_SECRET, so replacing it signs
+# everyone out. Set it only when production has none.
+if vercel env ls production 2>/dev/null | grep -qw AUTH_SECRET; then
+  green "Keeping the AUTH_SECRET already on Vercel."
+else
+  AUTH_SECRET="${AUTH_SECRET:-$(from_env_local AUTH_SECRET)}"
+  if [ -z "$AUTH_SECRET" ]; then
+    yellow "Generating new AUTH_SECRET"
+    AUTH_SECRET="$(openssl rand -base64 32)"
+  fi
+  set_vercel_env "AUTH_SECRET" "$AUTH_SECRET"
 fi
-if [ -z "$AUTH_SECRET" ]; then
-  yellow "Generating new AUTH_SECRET"
-  AUTH_SECRET="$(openssl rand -base64 32)"
-fi
-set_vercel_env "AUTH_SECRET" "$AUTH_SECRET"
 
 AUTH_GOOGLE_ID="$(resolve_env AUTH_GOOGLE_ID)"
 set_vercel_env "AUTH_GOOGLE_ID" "$AUTH_GOOGLE_ID"

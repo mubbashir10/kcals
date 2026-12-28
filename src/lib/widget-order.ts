@@ -28,16 +28,6 @@ export function normalizeMealSort(value: string | null | undefined): MealSortDir
   return value === "asc" ? "asc" : "desc";
 }
 
-// Widgets the user can hide. Update this list to match what
-// WidgetsSettings offers.
-export const HIDEABLE_WIDGETS: readonly ReorderableWidgetId[] = [
-  "maintenance",
-  "activity",
-  "weight",
-  "meals",
-  "friends",
-];
-
 // Default state for each widget when the user hasn't picked one yet.
 const DEFAULT_STATE: WidgetState = "shown";
 

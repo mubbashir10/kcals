@@ -80,6 +80,7 @@ export function PullToRefresh() {
       engaged.current = false;
       armed.current = false;
       setDragging(false);
+      window.removeEventListener("touchmove", onMove);
     };
 
     const onStart = (e: TouchEvent) => {
@@ -90,6 +91,10 @@ export function PullToRefresh() {
       startY.current = e.touches[0].clientY;
       startX.current = e.touches[0].clientX;
       tracking.current = true;
+      // Non-passive, because a pull has to stop the page scrolling under it. Added
+      // only once a pull is possible: while it's attached, the browser waits
+      // for it before scrolling.
+      window.addEventListener("touchmove", onMove, { passive: false });
     };
 
     const onMove = (e: TouchEvent) => {
@@ -113,8 +118,7 @@ export function PullToRefresh() {
         return reset();
       }
 
-      // preventDefault needs a non-passive listener (see addEventListener
-      // below) and stops iOS from rubber-banding the document underneath us.
+      // preventDefault needs a non-passive listener (see onStart) and stops iOS from rubber-banding the document underneath us.
       e.preventDefault();
       const next = Math.min(dy * RESISTANCE, MAX_PULL_PX);
       setPull(next);
@@ -143,7 +147,6 @@ export function PullToRefresh() {
     };
 
     window.addEventListener("touchstart", onStart, { passive: true });
-    window.addEventListener("touchmove", onMove, { passive: false });
     window.addEventListener("touchend", onEnd, { passive: true });
     window.addEventListener("touchcancel", onEnd, { passive: true });
     return () => {

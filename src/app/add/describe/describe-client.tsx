@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -54,7 +54,7 @@ import {
   formatQty,
 } from "@/lib/food-format";
 import { metricColor } from "@/lib/metric-colors";
-import { scaleFrom100g } from "@/lib/nutrition";
+import { MAX_PORTION_GRAMS, scaleFrom100g } from "@/lib/nutrition";
 import { resolveGrams, type GramsBasis } from "@/lib/portion";
 import {
   MAX_RECIPE_GRAMS,
@@ -62,7 +62,13 @@ import {
   MAX_RECIPE_SERVINGS,
   recipeFigure,
 } from "@/lib/recipe-validate";
-import { useFoodSearch, type SearchFood } from "@/lib/use-food-search";
+import {
+  foodSearchStatus,
+  useFoodSearch,
+  type SearchFood,
+} from "@/lib/use-food-search";
+import { useSave } from "@/lib/use-save";
+import { toast } from "@/lib/toast";
 import { cn, parseFiniteNumber } from "@/lib/utils";
 
 import { logDescribedMeals } from "./actions";
@@ -110,6 +116,8 @@ type Row = {
   remembered: SearchFood | null;
   /** The user picked `chosen` themselves, so saving remembers it. */
   picked: boolean;
+  /** The lookup itself failed, as opposed to finding nothing. */
+  failed: boolean;
 };
 
 /** A recipe's optional figures, kept as typed like the weight. */
@@ -233,6 +241,19 @@ function isSaveable(row: Row): boolean {
   return row.chosen != null && row.grams > 0;
 }
 
+/** What's wrong with a matched row's weight, or null. A row on screen that
+ *  can't be saved holds the save: skipping it would quietly drop a food the
+ *  user can see. */
+function gramsIssue(row: Row, maxGrams: number): string | null {
+  if (!row.chosen) return null;
+  if (!(row.grams > 0)) return "Enter a weight, or remove it";
+  if (row.grams > maxGrams) return `Up to ${maxGrams.toLocaleString()} g`;
+  return null;
+}
+
+/** The heaviest one row can be: a portion, or an ingredient of a whole pot. */
+const maxGramsIn = (g: Group) => (g.recipe ? MAX_RECIPE_GRAMS : MAX_PORTION_GRAMS);
+
 function kcalOf(row: Row): number {
   if (!row.chosen) return 0;
   return scaleFrom100g(row.chosen.per100g, row.grams).kcal;
@@ -269,6 +290,7 @@ function toRows(groupId: string, items: ParsedItem[]): Row[] {
     gramsEdited: false,
     remembered: null,
     picked: false,
+    failed: false,
   }));
 }
 
@@ -331,11 +353,26 @@ export function DescribeClient({
   const [groups, setGroups] = useState<Group[]>([]);
   const [weight, setWeight] = useState<WeightDraft | null>(null);
   const [activity, setActivity] = useState<ActivityDraft | null>(null);
-  const [saving, startSaving] = useTransition();
+  // Spoken when a removal takes the focused button with it.
+  const [removed, setRemoved] = useState("");
+  const [saving, save] = useSave();
+  // Stays set until the next page replaces this one. The save finishes before
+  // that navigation does, and a second tap in the gap would log it all twice.
+  const [saved, setSaved] = useState(false);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+
+  // Reading replaces the whole step, textarea and button included, so the
+  // focus has to be put somewhere: the heading of what to check.
+  useEffect(() => {
+    if (phase === "review") headingRef.current?.focus();
+  }, [phase]);
 
   // Bumped on every read, so results from an abandoned parse can't land in
   // a newer one's rows.
   const runId = useRef(0);
+  // Cancels that read's requests, so leaving doesn't leave model calls running.
+  const requests = useRef<AbortController | null>(null);
+  useEffect(() => () => requests.current?.abort(), []);
 
   function updateRow(groupId: string, rowId: string, patch: Partial<Row>) {
     setGroups((gs) =>
@@ -369,7 +406,8 @@ export function DescribeClient({
       // A placeholder has no row yet, so it's targeted by name — filling it
       // is what turns it into a real meal, at its own scheduled time.
       name: match?.name ?? meal.mealName?.trim() ?? suggestedMealName,
-      timeHhmm: match?.timeHhmm ?? meal.timeHhmm,
+      // A time the user stated beats the placeholder's usual one.
+      timeHhmm: meal.timeHhmm ?? match?.timeHhmm ?? null,
       targetKey: match?.key ?? "new",
       recipe: null,
       rows: toRows(`g${index}`, meal.items),
@@ -391,7 +429,11 @@ export function DescribeClient({
     };
   }
 
-  async function resolveAll(initial: Group[], token: number) {
+  async function resolveAll(
+    initial: Group[],
+    token: number,
+    signal: AbortSignal
+  ) {
     const queue = initial.flatMap((g) =>
       g.rows.map((r) => ({
         groupId: g.id,
@@ -416,19 +458,27 @@ export function DescribeClient({
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ item: job.item, inRecipe: job.inRecipe }),
+              signal,
             });
-            if (res.ok) data = await res.json();
+            const json = await res.json();
+            if (res.ok) data = json;
+            // A daily limit, which would otherwise read as "couldn't find it".
+            else if (res.status === 429 && token === runId.current && json.error) {
+              setError(json.error);
+            }
           } catch {
-            // Leave the row unmatched — it renders as "couldn't find this"
-            // and the user can drop it or pick a food themselves.
+            // Leave the row unmatched. It says the lookup failed, and the user
+            // can search for the food themselves or drop it.
           }
-          if (token !== runId.current) return;
+          if (token !== runId.current || signal.aborted) return;
 
           const candidates = data?.candidates ?? [];
           const aiPreview = data?.ai ?? null;
           const matched =
             data?.matchIndex != null ? candidates[data.matchIndex] ?? null : null;
-          const chosen = matched ?? aiPreview;
+          // With real candidates on the table the choice is the user's; an
+          // estimate only stands in when the databases had nothing.
+          const chosen = matched ?? (candidates.length === 0 ? aiPreview : null);
           const g = resolveGrams(job.item, chosen);
 
           updateRow(job.groupId, job.rowId, {
@@ -440,6 +490,7 @@ export function DescribeClient({
             grams: g.grams,
             gramsBasis: g.basis,
             gramsDetail: g.detail,
+            failed: data == null,
           });
         }
       })
@@ -448,8 +499,10 @@ export function DescribeClient({
 
   async function onRead() {
     const trimmed = text.trim();
-    if (trimmed.length < 3) return;
+    if (trimmed.length < 3 || phase === "parsing") return;
     const token = ++runId.current;
+    requests.current?.abort();
+    const { signal } = (requests.current = new AbortController());
 
     setError(null);
     setPhase("parsing");
@@ -458,6 +511,7 @@ export function DescribeClient({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: trimmed, dayKey }),
+        signal,
       });
       const json = await res.json();
       if (token !== runId.current) return;
@@ -497,10 +551,10 @@ export function DescribeClient({
       );
       setActivity(toActivityDraft(dump.activity));
       setPhase("review");
-      void resolveAll(next, token);
+      void resolveAll(next, token, signal);
     } catch {
       if (token !== runId.current) return;
-      setError("Couldn't reach the server.");
+      setError("Couldn't read that. Check your connection and try again.");
       setPhase("compose");
     }
   }
@@ -520,7 +574,22 @@ export function DescribeClient({
     updateRow(groupId, row.id, patch);
   }
 
+  /** Say what went, and move the focus off the button that's going with it. */
+  function afterRemoval(label: string, focusId?: string) {
+    setRemoved(`Removed ${label}`);
+    const next = focusId ? document.getElementById(focusId) : null;
+    (next ?? headingRef.current)?.focus();
+  }
+
   function onRemoveRow(groupId: string, rowId: string) {
+    const rows = groups.find((g) => g.id === groupId)?.rows ?? [];
+    const row = rows.find((r) => r.id === rowId);
+    if (row) {
+      afterRemoval(
+        row.chosen ? displayFoodName(row.chosen) : row.parsed.query,
+        rows.length > 1 ? `items-${groupId}` : undefined
+      );
+    }
     setGroups((gs) =>
       gs
         .map((g) =>
@@ -532,6 +601,8 @@ export function DescribeClient({
 
   function startOver() {
     runId.current += 1;
+    requests.current?.abort();
+    setRemoved("");
     setGroups([]);
     setWeight(null);
     setActivity(null);
@@ -568,7 +639,11 @@ export function DescribeClient({
   const recipeInvalid = recipesToSave.some(
     (g) => recipeMetaOf(g.name, g.recipe).issue
   );
-  const blocked = weightInvalid || invalidActivity.size > 0 || recipeInvalid;
+  const gramsInvalid = groups.some((g) =>
+    g.rows.some((r) => gramsIssue(r, maxGramsIn(g)))
+  );
+  const blocked =
+    weightInvalid || invalidActivity.size > 0 || recipeInvalid || gramsInvalid;
   const diaryEmpty =
     loggable.length === 0 && weightKg == null && activityToLog == null;
   const nothingToLog = diaryEmpty && recipesToSave.length === 0;
@@ -588,6 +663,12 @@ export function DescribeClient({
   ]
     .filter(Boolean)
     .join(" · ");
+
+  let status = "";
+  if (phase === "parsing") status = "Reading what you ate";
+  else if (phase === "review") {
+    status = stillResolving ? "Looking up foods" : summary || "Nothing to log";
+  }
 
   function onSave() {
     const meals: DescribedMeal[] = mealGroups
@@ -613,10 +694,13 @@ export function DescribeClient({
       };
     });
 
-    if (nothingToLog || blocked) return;
+    if (nothingToLog || blocked || saving || saved) return;
 
-    startSaving(async () => {
-      try {
+    // A save that only filed recipes lands on the recipe, where its portions
+    // get logged; anything for the diary lands on the day.
+    let next = backHref;
+    save(
+      async () => {
         const { recipeIds } = await logDescribedMeals({
           dayKey,
           meals,
@@ -624,19 +708,20 @@ export function DescribeClient({
           weightKg,
           activity: activityToLog,
         });
-        // A save that only filed recipes lands on the recipe, where its
-        // portions get logged; anything for the diary lands on the day.
-        let next = backHref;
         if (onlyRecipes) {
           next = recipeIds.length === 1 ? `/recipes/${recipeIds[0]}` : "/recipes";
         }
-        router.push(next);
-        router.refresh();
-      } catch (err) {
-        console.error("Logging described meals failed", err);
-        setError("Couldn't save that. Try again.");
+      },
+      {
+        onSuccess: () => {
+          setSaved(true);
+          toast(onlyRecipes ? "Recipe saved" : "Logged");
+          router.push(next);
+          router.refresh();
+        },
+        error: "Couldn't save that. Check your connection and try again.",
       }
-    });
+    );
   }
 
   return (
@@ -658,6 +743,12 @@ export function DescribeClient({
       </header>
 
       <main className="mx-auto w-full max-w-2xl flex-1 px-6 py-8 pb-32">
+        <p role="status" className="sr-only">
+          {status}
+        </p>
+        <p role="status" className="sr-only">
+          {removed}
+        </p>
         {phase !== "review" && (
           <ComposeStep
             text={text}
@@ -672,7 +763,11 @@ export function DescribeClient({
           <div className="space-y-6">
             <div className="flex items-start justify-between gap-4">
               <div>
-                <h1 className="text-lg font-semibold tracking-tight">
+                <h1
+                  ref={headingRef}
+                  tabIndex={-1}
+                  className="text-lg font-semibold tracking-tight outline-none"
+                >
                   Check this over
                 </h1>
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -690,12 +785,18 @@ export function DescribeClient({
               </button>
             </div>
 
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && (
+              <p role="alert" className="text-sm text-destructive">
+                {error}
+              </p>
+            )}
 
             {groups.map((group) => {
               const rows = (
                 <ItemList
+                  id={`items-${group.id}`}
                   rows={group.rows}
+                  maxGrams={maxGramsIn(group)}
                   onPickMatch={(row, food) => onPickMatch(group.id, row, food)}
                   onEditGrams={(row, grams) =>
                     updateRow(group.id, row.id, { grams, gramsEdited: true })
@@ -736,6 +837,7 @@ export function DescribeClient({
                 onActivityChange={(next) =>
                   setActivity(Object.keys(next).length > 0 ? next : null)
                 }
+                onRemoved={afterRemoval}
               />
             )}
           </div>
@@ -757,7 +859,7 @@ export function DescribeClient({
             </div>
             <Button
               onClick={onSave}
-              disabled={saving || stillResolving || nothingToLog || blocked}
+              disabled={saving || saved || stillResolving || nothingToLog || blocked}
               className="rounded-full px-6"
             >
               {saving ? (
@@ -788,6 +890,7 @@ function BodyCard({
   invalidActivity,
   onWeightChange,
   onActivityChange,
+  onRemoved,
 }: {
   weight: WeightDraft | null;
   weightInvalid: boolean;
@@ -795,6 +898,7 @@ function BodyCard({
   invalidActivity: Set<ActivityKey>;
   onWeightChange: (next: WeightDraft | null) => void;
   onActivityChange: (next: ActivityDraft) => void;
+  onRemoved: (label: string) => void;
 }) {
   const weightRange =
     weight?.unit === "lb"
@@ -829,7 +933,10 @@ function BodyCard({
             value={weight.text}
             unit={weight.unit}
             onChange={(text) => onWeightChange({ ...weight, text })}
-            onRemove={() => onWeightChange(null)}
+            onRemove={() => {
+              onRemoved("weight");
+              onWeightChange(null);
+            }}
           />
         )}
         {activity &&
@@ -845,6 +952,7 @@ function BodyCard({
                 unit={unit}
                 onChange={(text) => onActivityChange({ ...activity, [key]: text })}
                 onRemove={() => {
+                  onRemoved(label.toLowerCase());
                   const next = { ...activity };
                   delete next[key];
                   onActivityChange(next);
@@ -877,12 +985,17 @@ function BodyRow({
   onChange: (text: string) => void;
   onRemove: () => void;
 }) {
+  const hintId = useId();
   return (
     <li className="flex items-center gap-2 px-5 py-3">
       <Icon className="h-4 w-4 shrink-0" style={{ color }} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium">{label}</p>
-        {hint && <p className="mt-0.5 text-[11px] text-destructive">{hint}</p>}
+        {hint && (
+          <p id={hintId} className="mt-0.5 text-[11px] text-destructive">
+            {hint}
+          </p>
+        )}
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <Input
@@ -890,6 +1003,7 @@ function BodyRow({
           inputMode="decimal"
           aria-label={label}
           aria-invalid={hint ? true : undefined}
+          aria-describedby={hint ? hintId : undefined}
           onChange={(e) => onChange(e.target.value)}
           className="h-8 w-16 rounded-lg px-1.5 text-right text-sm tabular-nums"
         />
@@ -936,6 +1050,7 @@ function ComposeStep({
 
       <textarea
         autoFocus
+        aria-label="What you ate"
         value={text}
         onChange={(e) => onTextChange(e.target.value)}
         onKeyDown={(e) => {
@@ -949,16 +1064,22 @@ function ComposeStep({
         rows={6}
         maxLength={MAX_DUMP_CHARS}
         placeholder={EXAMPLE}
-        disabled={parsing}
-        className="w-full resize-none rounded-2xl border border-border/60 bg-card p-4 text-base leading-relaxed shadow-sm outline-none transition-colors placeholder:text-muted-foreground/70 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:opacity-60 md:text-sm"
+        // Not disabled, which would drop the focus mid-read.
+        readOnly={parsing}
+        className="w-full resize-none rounded-2xl border border-border/60 bg-card p-4 text-base leading-relaxed shadow-sm outline-none transition-colors placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 read-only:opacity-60 md:text-sm"
       />
 
-      {error && <p className="px-1 text-sm text-destructive">{error}</p>}
+      {error && (
+        <p role="alert" className="px-1 text-sm text-destructive">
+          {error}
+        </p>
+      )}
 
       <Button
         onClick={onRead}
         disabled={parsing || text.trim().length < 3}
-        className="w-full rounded-full"
+        focusableWhenDisabled={parsing}
+        className="w-full rounded-full aria-disabled:pointer-events-none aria-disabled:opacity-50"
         size="lg"
       >
         {parsing ? (
@@ -1028,6 +1149,7 @@ function GroupCard({
           <button
             type="button"
             onClick={() => setEditingTarget((v) => !v)}
+            aria-expanded={editingTarget}
             className="shrink-0 text-[11px] font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
           >
             {editingTarget ? "Done" : "Change"}
@@ -1036,13 +1158,18 @@ function GroupCard({
 
         {editingTarget && (
           <div className="mt-3 space-y-2">
-            <div className="flex flex-wrap gap-2">
+            <div
+              role="group"
+              aria-label="Meal to add to"
+              className="flex flex-wrap gap-2"
+            >
               {mealOptions.map((m) => {
                 const active = group.targetKey === m.key;
                 return (
                   <button
                     key={m.key}
                     type="button"
+                    aria-pressed={active}
                     onClick={() =>
                       onChangeGroup({
                         targetKey: m.key,
@@ -1056,7 +1183,7 @@ function GroupCard({
                     className={cn(
                       "inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium transition-all",
                       active
-                        ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
+                        ? "border-transparent bg-grad-primary text-white shadow-glow"
                         : m.id == null
                           ? "border-dashed border-border bg-transparent text-foreground/80 hover:border-foreground/40"
                           : "border-border/60 bg-card text-foreground/80 hover:border-border"
@@ -1066,7 +1193,7 @@ function GroupCard({
                     <span
                       className={cn(
                         "tabular-nums",
-                        active ? "text-background/70" : "text-muted-foreground"
+                        active ? "text-white/90" : "text-muted-foreground"
                       )}
                     >
                       {formatTimeInTz(m.loggedAt, timezone)}
@@ -1076,11 +1203,12 @@ function GroupCard({
               })}
               <button
                 type="button"
+                aria-pressed={group.targetKey === "new"}
                 onClick={() => onChangeGroup({ targetKey: "new" })}
                 className={cn(
                   "inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-all",
                   group.targetKey === "new"
-                    ? "border-transparent bg-grad-primary text-primary-foreground shadow-glow"
+                    ? "border-transparent bg-grad-primary text-white shadow-glow"
                     : "border-dashed border-border bg-transparent text-foreground/80 hover:border-foreground/40"
                 )}
               >
@@ -1097,6 +1225,7 @@ function GroupCard({
                   // placeholder — the name is what links the two.
                   onChangeGroup({ name: e.target.value, targetKey: "new" })
                 }
+                aria-label="Meal name"
                 placeholder="Meal name"
                 className="h-9 rounded-full border-border/60 bg-card text-sm"
               />
@@ -1128,6 +1257,7 @@ function RecipeCard({
   children: React.ReactNode;
 }) {
   const { servings, issue } = recipeMetaOf(name, recipe);
+  const issueId = useId();
 
   return (
     <Card className="overflow-hidden rounded-2xl border-border/60 p-0 shadow-none">
@@ -1139,9 +1269,10 @@ function RecipeCard({
             maxLength={MAX_RECIPE_NAME}
             aria-label="Recipe name"
             aria-invalid={issue?.field === "name" || undefined}
+            aria-describedby={issue?.field === "name" ? issueId : undefined}
             placeholder="Recipe name"
             onChange={(e) => onChangeGroup({ name: e.target.value })}
-            className="min-w-0 flex-1 bg-transparent text-sm font-semibold tracking-tight outline-none placeholder:text-muted-foreground/60"
+            className="min-w-0 flex-1 rounded-md bg-transparent text-sm font-semibold tracking-tight outline-none focus-visible:ring-3 focus-visible:ring-ring/50 placeholder:text-muted-foreground"
           />
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
             {Math.round(kcal)} kcal
@@ -1159,7 +1290,7 @@ function RecipeCard({
             unit={null}
             value={recipe.servingsText}
             placeholder="optional"
-            invalid={issue?.field === "servings"}
+            issueId={issue?.field === "servings" ? issueId : undefined}
             onChange={(servingsText) =>
               onChangeGroup({ recipe: { ...recipe, servingsText } })
             }
@@ -1169,14 +1300,16 @@ function RecipeCard({
             unit="g"
             value={recipe.totalWeightText}
             placeholder="auto"
-            invalid={issue?.field === "totalWeight"}
+            issueId={issue?.field === "totalWeight" ? issueId : undefined}
             onChange={(totalWeightText) =>
               onChangeGroup({ recipe: { ...recipe, totalWeightText } })
             }
           />
         </div>
         {issue && (
-          <p className="text-[11px] text-destructive">{issue.message}</p>
+          <p id={issueId} className="text-[11px] text-destructive">
+            {issue.message}
+          </p>
         )}
       </header>
 
@@ -1191,14 +1324,15 @@ function RecipeField({
   unit,
   value,
   placeholder,
-  invalid,
+  issueId,
   onChange,
 }: {
   label: string;
   unit: string | null;
   value: string;
   placeholder: string;
-  invalid: boolean;
+  /** The message saying what's wrong with this field, when something is. */
+  issueId: string | undefined;
   onChange: (text: string) => void;
 }) {
   return (
@@ -1209,7 +1343,8 @@ function RecipeField({
           value={value}
           inputMode="decimal"
           placeholder={placeholder}
-          aria-invalid={invalid || undefined}
+          aria-invalid={issueId ? true : undefined}
+          aria-describedby={issueId}
           onChange={(e) => onChange(e.target.value)}
           className="h-8 w-20 rounded-lg px-1.5 text-right text-sm tabular-nums"
         />
@@ -1220,22 +1355,28 @@ function RecipeField({
 }
 
 function ItemList({
+  id,
   rows,
+  maxGrams,
   onPickMatch,
   onEditGrams,
   onRemoveRow,
 }: {
+  id: string;
   rows: Row[];
+  maxGrams: number;
   onPickMatch: (row: Row, food: SearchFood | null) => void;
   onEditGrams: (row: Row, grams: number) => void;
   onRemoveRow: (rowId: string) => void;
 }) {
   return (
-    <ul className="divide-y divide-border/60">
+    // Focusable so the focus has somewhere to go when one of its rows is removed.
+    <ul id={id} tabIndex={-1} className="divide-y divide-border/60 outline-none">
       {rows.map((row) => (
         <ItemRow
           key={row.id}
           row={row}
+          maxGrams={maxGrams}
           onPickMatch={(food) => onPickMatch(row, food)}
           onEditGrams={(grams) => onEditGrams(row, grams)}
           onRemove={() => onRemoveRow(row.id)}
@@ -1247,17 +1388,21 @@ function ItemList({
 
 function ItemRow({
   row,
+  maxGrams,
   onPickMatch,
   onEditGrams,
   onRemove,
 }: {
   row: Row;
+  maxGrams: number;
   onPickMatch: (food: SearchFood | null) => void;
   onEditGrams: (grams: number) => void;
   onRemove: () => void;
 }) {
   const [picking, setPicking] = useState(false);
   const [gramsText, setGramsText] = useState(() => String(row.grams));
+  const issue = gramsIssue(row, maxGrams);
+  const issueId = useId();
 
   if (row.status === "resolving") {
     return (
@@ -1295,8 +1440,13 @@ function ItemRow({
               {food === row.remembered ? "Remembered · " : ""}
               {food.brand ? `${food.brand} · ` : ""}
               {dataTypeLabel(food.dataType)}
-              {row.gramsDetail ? ` · ${row.gramsDetail}` : ""}
+              {row.gramsDetail && !row.gramsEdited ? ` · ${row.gramsDetail}` : ""}
             </p>
+            {issue && (
+              <p id={issueId} className="mt-0.5 text-[11px] text-destructive">
+                {issue}
+              </p>
+            )}
           </>
         ) : (
           <>
@@ -1308,8 +1458,8 @@ function ItemRow({
             </div>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
               {row.candidates.length > 0
-                ? "Not sure which food this is — tap to pick one."
-                : "Couldn't find this food — it won't be logged."}
+                ? "Not sure which food this is. Tap to pick one."
+                : `Couldn't ${row.failed ? "look this up" : "find this food"}. Tap to search, or it won't be saved.`}
             </p>
           </>
         )}
@@ -1322,6 +1472,8 @@ function ItemRow({
               value={shown}
               inputMode="decimal"
               aria-label={`Grams of ${food.name}`}
+              aria-invalid={issue ? true : undefined}
+              aria-describedby={issue ? issueId : undefined}
               onChange={(e) => {
                 setGramsText(e.target.value);
                 onEditGrams(
@@ -1347,7 +1499,7 @@ function ItemRow({
       <button
         type="button"
         onClick={onRemove}
-        aria-label="Remove"
+        aria-label={`Remove ${food ? displayFoodName(food) : row.parsed.query}`}
         className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
       >
         <Trash2 className="h-3.5 w-3.5" />
@@ -1412,6 +1564,15 @@ function MatchDialog({
           />
         </div>
 
+        <p role="status" className="sr-only">
+          {foodSearchStatus(search)}
+        </p>
+        {searching && (search.error ?? search.aiError) && (
+          <p role="alert" className="mt-3 text-sm text-destructive">
+            {search.error ?? search.aiError}
+          </p>
+        )}
+
         <ul className="mt-3 space-y-2">
           {options.map((f, i) => {
             const active = f === row.chosen;
@@ -1420,6 +1581,7 @@ function MatchDialog({
                 <button
                   type="button"
                   onClick={() => onPick(f)}
+                  aria-pressed={active}
                   className={cn(
                     "flex w-full items-center justify-between gap-3 rounded-xl border p-3 text-left transition-colors",
                     active
@@ -1457,11 +1619,13 @@ function MatchDialog({
           })}
         </ul>
 
-        {options.length === 0 && (
+        {options.length === 0 && !(searching && (search.error ?? search.aiError)) && (
           <p className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {busy
-              ? "Searching…"
+              ? search.aiLoading
+                ? "Not in our databases. Asking AI…"
+                : "Searching…"
               : searching
                 ? "Nothing found. Try other words."
                 : "Nothing to choose from. Search for it above."}

@@ -1,39 +1,31 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
-
 import { db } from "@/lib/db";
 import { requireUserId } from "@/lib/session";
-import { getProfileTimezone } from "@/lib/clock.server";
-import { dayKeyInTz } from "@/lib/clock";
 import { revalidateDiary } from "@/lib/revalidate";
-import { round1 } from "@/lib/utils";
 import {
   ingredientBasis,
+  MAX_LOGGED_KCAL,
+  MAX_MACRO_G,
+  MAX_PORTION_GRAMS,
   rescaleToGrams,
-  roundNutrients,
   scaleFrom100g,
+  storedNutrients,
+  sumNutrients,
   type Nutrients,
 } from "@/lib/nutrition";
 import { computeRecipeTotals } from "@/lib/recipe-totals";
+import { roundN } from "@/lib/utils";
 
-// A loggedAt for a food landing in `target`: just after the meal's latest
-// food, so it sorts last in the list. We only consider foods already on the
-// meal's own calendar day — ignoring any stray food on another day — so the
-// new row both appends to the end AND buckets onto the meal's day (which is
-// what daily-history/calendar group foods by). Anchors to the meal's own
-// instant when it has no same-day foods yet.
-function landingInstant(
-  target: { loggedAt: Date; foods: { loggedAt: Date }[] },
-  tz: string
-): Date {
-  const mealDay = dayKeyInTz(tz, target.loggedAt);
-  let latest = target.loggedAt.getTime();
-  for (const f of target.foods) {
-    const t = f.loggedAt.getTime();
-    if (t > latest && dayKeyInTz(tz, f.loggedAt) === mealDay) latest = t;
-  }
-  return new Date(latest + 1);
+// A loggedAt for a food landing in `target`: just after the meal's latest food,
+// so it sorts last in the list. Only the order matters — which day a food
+// counts towards is its meal's (see lib/food-day.ts).
+function landingInstant(target: {
+  loggedAt: Date;
+  foods: { loggedAt: Date }[];
+}): Date {
+  const latest = target.foods[0]?.loggedAt.getTime() ?? 0;
+  return new Date(Math.max(target.loggedAt.getTime(), latest) + 1);
 }
 
 // Directly set kcal (and optional macros) on a quick-add food row. Used by
@@ -44,11 +36,11 @@ export async function updateFoodQuickAdd(
   values: Nutrients
 ) {
   const { kcal, proteinG, carbsG, fatG } = values;
-  if (!Number.isFinite(kcal) || kcal <= 0 || kcal > 10000) {
+  if (!Number.isFinite(kcal) || kcal < 0 || kcal > MAX_LOGGED_KCAL) {
     throw new Error("Invalid kcal");
   }
   for (const m of [proteinG, carbsG, fatG]) {
-    if (!Number.isFinite(m) || m < 0 || m > 1000) {
+    if (!Number.isFinite(m) || m < 0 || m > MAX_MACRO_G) {
       throw new Error("Invalid macro");
     }
   }
@@ -62,13 +54,13 @@ export async function updateFoodQuickAdd(
 
   await db.food.update({
     where: { id },
-    data: roundNutrients(values),
+    data: storedNutrients(values),
   });
-  revalidatePath("/");
+  revalidateDiary("/diary");
 }
 
 export async function updateFoodGrams(id: number, grams: number) {
-  if (!Number.isFinite(grams) || grams <= 0 || grams > 5000) {
+  if (!Number.isFinite(grams) || grams <= 0 || grams > MAX_PORTION_GRAMS) {
     throw new Error("Invalid serving size");
   }
   const userId = await requireUserId();
@@ -87,23 +79,25 @@ export async function updateFoodGrams(id: number, grams: number) {
     where: { id },
     data: {
       grams,
-      ...roundNutrients(rescaleToGrams(food, food.grams, grams)),
+      ...storedNutrients(rescaleToGrams(food, food.grams, grams)),
     },
   });
-  revalidatePath("/");
+  revalidateDiary("/diary");
 }
 
 export async function deleteFood(id: number) {
   return deleteFoods([id]);
 }
 
-export async function deleteFoods(foodIds: number[]) {
+/** Returns how many were there to delete. */
+export async function deleteFoods(foodIds: number[]): Promise<number> {
   const userId = await requireUserId();
-  if (foodIds.length === 0) return;
-  await db.food.deleteMany({ where: { id: { in: foodIds }, meal: { userId } } });
+  if (foodIds.length === 0) return 0;
+  const { count } = await db.food.deleteMany({ where: { id: { in: foodIds }, meal: { userId } } });
   // Bulk delete is reachable from the meal card on every diary surface, so
   // refresh them all — not just "/".
   revalidateDiary("/diary");
+  return count;
 }
 
 // Replace a logged recipe with one diary row per ingredient, scaled to the
@@ -122,6 +116,9 @@ export async function explodeRecipeFood(foodId: number) {
       recipeId: true,
       grams: true,
       kcal: true,
+      proteinG: true,
+      carbsG: true,
+      fatG: true,
       loggedAt: true,
     },
   });
@@ -165,17 +162,36 @@ export async function explodeRecipeFood(foodId: number) {
   // +1ms per ingredient so they stay in recipe order.
   const base = food.loggedAt.getTime();
 
+  // The recipe may have changed since this was logged, but what was eaten that
+  // day hasn't: scale the rows to add up to the calories and macros on record.
+  const rows = recipe.ingredients.map((ing) => {
+    const grams = ing.grams * fraction;
+    return { ing, grams, n: scaleFrom100g(ingredientBasis(ing), grams) };
+  });
+  const now = sumNutrients(rows.map((r) => r.n));
+  const fit = (key: keyof Nutrients) => (now[key] > 0 ? food[key] / now[key] : 1);
+  const scale = {
+    kcal: fit("kcal"),
+    proteinG: fit("proteinG"),
+    carbsG: fit("carbsG"),
+    fatG: fit("fatG"),
+  };
+
   await db.$transaction([
-    ...recipe.ingredients.map((ing, i) => {
-      const grams = ing.grams * fraction;
+    ...rows.map(({ ing, grams, n }, i) => {
       return db.food.create({
         data: {
           mealId: food.mealId,
           fdcId: ing.fdcId,
           name: ing.name,
           brand: ing.brand,
-          grams: round1(grams),
-          ...roundNutrients(scaleFrom100g(ingredientBasis(ing), grams)),
+          grams: roundN(grams, 2),
+          ...storedNutrients({
+            kcal: n.kcal * scale.kcal,
+            proteinG: n.proteinG * scale.proteinG,
+            carbsG: n.carbsG * scale.carbsG,
+            fatG: n.fatG * scale.fatG,
+          }),
           loggedAt: new Date(base + i),
         },
       });
@@ -200,9 +216,11 @@ async function loadFoodsAndTarget(
       select: {
         id: true,
         loggedAt: true,
-        // All food timestamps — landingInstant needs the latest one on the
-        // meal's own day, which may not be the single most-recent food.
-        foods: { select: { loggedAt: true } },
+        foods: {
+          orderBy: { loggedAt: "desc" },
+          take: 1,
+          select: { loggedAt: true },
+        },
       },
     }),
   ]);
@@ -214,17 +232,19 @@ async function loadFoodsAndTarget(
   return { foods, target };
 }
 
-// Move foods into another (existing) meal — same day or a different one. They
-// adopt the target meal's day via fresh, sequential loggedAt stamps so their
-// order is preserved.
-export async function moveFoods(foodIds: number[], targetMealId: number) {
+// Move foods into another (existing) meal — same day or a different one, with
+// fresh, sequential loggedAt stamps so their order is preserved. Returns how
+// many of them are in the meal now.
+export async function moveFoods(
+  foodIds: number[],
+  targetMealId: number
+): Promise<number> {
   const userId = await requireUserId();
-  if (foodIds.length === 0) return;
+  if (foodIds.length === 0) return 0;
   const { foods, target } = await loadFoodsAndTarget(foodIds, targetMealId, userId);
   const movable = foods.filter((f) => f.mealId !== target.id); // already-there = no-op
-  if (movable.length === 0) return;
-  const tz = await getProfileTimezone(userId);
-  const base = landingInstant(target, tz).getTime();
+  if (movable.length === 0) return foods.length;
+  const base = landingInstant(target).getTime();
   await db.$transaction(
     movable.map((f, i) =>
       db.food.update({
@@ -234,15 +254,18 @@ export async function moveFoods(foodIds: number[], targetMealId: number) {
     )
   );
   revalidateDiary("/diary");
+  return foods.length;
 }
 
-// Duplicate foods into another (existing) meal.
-export async function copyFoods(foodIds: number[], targetMealId: number) {
+// Duplicate foods into another (existing) meal. Returns how many were copied.
+export async function copyFoods(
+  foodIds: number[],
+  targetMealId: number
+): Promise<number> {
   const userId = await requireUserId();
-  if (foodIds.length === 0) return;
+  if (foodIds.length === 0) return 0;
   const { foods, target } = await loadFoodsAndTarget(foodIds, targetMealId, userId);
-  const tz = await getProfileTimezone(userId);
-  const base = landingInstant(target, tz).getTime();
+  const base = landingInstant(target).getTime();
   await db.$transaction(
     foods.map((f, i) =>
       db.food.create({
@@ -263,5 +286,5 @@ export async function copyFoods(foodIds: number[], targetMealId: number) {
     )
   );
   revalidateDiary("/diary");
+  return foods.length;
 }
-

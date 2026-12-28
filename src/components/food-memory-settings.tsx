@@ -1,11 +1,11 @@
 "use client";
 
-import { useTransition } from "react";
 import { BookmarkCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { forgetFood } from "@/app/actions/food-memory";
+import { useSave } from "@/lib/use-save";
 
 export type RememberedFood = {
   id: number;
@@ -19,7 +19,7 @@ export type RememberedFood = {
 // one forgettable. Shown even when empty, since this is where the feature
 // explains itself.
 export function FoodMemorySettings({ foods }: { foods: RememberedFood[] }) {
-  const [pending, startTransition] = useTransition();
+  const [pending, save] = useSave();
 
   return (
     <Card className="rounded-2xl border-border/60 p-4 shadow-card">
@@ -47,7 +47,12 @@ export function FoodMemorySettings({ foods }: { foods: RememberedFood[] }) {
                 variant="outline"
                 size="sm"
                 disabled={pending}
-                onClick={() => startTransition(() => forgetFood(f.id))}
+                aria-label={`Forget “${f.phrase}”`}
+                onClick={() =>
+                  save(() => forgetFood(f.id), {
+                    success: `Forgot “${f.phrase}”`,
+                  })
+                }
                 className="h-7 rounded-full px-3 text-xs"
               >
                 Forget

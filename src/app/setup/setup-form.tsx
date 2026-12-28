@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 import type { LucideIcon } from "lucide-react";
 import {
   Activity,
@@ -20,7 +20,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { cn, isNextRedirectError, looseInt, round1 } from "@/lib/utils";
+import {
+  cn,
+  isNextRedirectError,
+  looseInt,
+  parseNumber,
+  round1,
+} from "@/lib/utils";
 import {
   BODY_FAT_MAX_PCT,
   BODY_FAT_MIN_PCT,
@@ -69,51 +75,45 @@ export type InitialProfile = {
   lactationBasis: string;
 } | null;
 
+// Measurements as this form shows them. Showing rounds, so the exact figure is
+// kept beside the text and used whenever the text is still what it rendered:
+// opening the form, or switching units and back, never shifts a stored value.
+function heightFields(cm: number) {
+  const totalIn = Math.round(cmToIn(cm));
+  return {
+    cm: String(round1(cm)),
+    ft: String(Math.floor(totalIn / 12)),
+    in: String(totalIn % 12),
+  };
+}
+function weightField(kg: number, units: Units): string {
+  return String(round1(units === "metric" ? kg : kgToLb(kg)));
+}
+
+function deviceTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  } catch {
+    return "UTC";
+  }
+}
+
 export function SetupForm({ initial }: { initial: InitialProfile }) {
   const [units, setUnits] = useState<Units>(initial?.units ?? "metric");
   const [sex, setSex] = useState<Sex>(initial?.sex ?? "male");
-  // For new profiles, default to whatever the browser thinks we're in. The
-  // server stored "UTC" as a placeholder; the picker shows the user the value
-  // we'll actually save unless they change it.
-  const [timezone, setTimezone] = useState<string>(
-    initial?.timezone ?? "UTC"
-  );
-  useEffect(() => {
-    if (initial) return;
-    try {
-      const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      // Reading Intl on render would mismatch SSR (host tz) vs client (user tz),
-      // so we have to set the state after mount.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      if (detected) setTimezone(detected);
-    } catch {
-      // ignore — fall back to "UTC"
-    }
-  }, [initial]);
   const [age, setAge] = useState<string>(
     initial?.age != null ? String(initial.age) : ""
   );
 
   // store as strings while editing so we don't fight the user mid-type
-  const [heightCm, setHeightCm] = useState<string>(
-    initial?.heightCm != null ? String(round1(initial.heightCm)) : ""
+  const [exactCm, setExactCm] = useState(initial?.heightCm ?? null);
+  const [height, setHeight] = useState(() =>
+    exactCm == null ? { cm: "", ft: "", in: "" } : heightFields(exactCm)
   );
-  const [heightFt, setHeightFt] = useState<string>(
-    initial?.heightCm != null
-      ? String(Math.floor(cmToIn(initial.heightCm) / 12))
-      : ""
+  const [exactKg, setExactKg] = useState(initial?.weightKg ?? null);
+  const [weight, setWeight] = useState(() =>
+    exactKg == null ? "" : weightField(exactKg, units)
   );
-  const [heightIn, setHeightIn] = useState<string>(
-    initial?.heightCm != null
-      ? String(Math.round(cmToIn(initial.heightCm) % 12))
-      : ""
-  );
-  const [weight, setWeight] = useState<string>(() => {
-    if (initial?.weightKg == null) return "";
-    return units === "metric"
-      ? String(round1(initial.weightKg))
-      : String(round1(kgToLb(initial.weightKg)));
-  });
   const [bodyFat, setBodyFat] = useState<string>(
     initial?.bodyFatPct != null ? String(initial.bodyFatPct) : ""
   );
@@ -160,85 +160,130 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
     (initial?.lactationBasis as LactationBasis) ?? "maintain"
   );
 
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ field: string; message: string } | null>(
+    null
+  );
   const [pending, startTransition] = useTransition();
+
+  // The height on screen in cm, or null if it isn't a height yet.
+  function readHeightCm(): number | null {
+    if (exactCm != null) {
+      const shown = heightFields(exactCm);
+      const untouched =
+        units === "metric"
+          ? height.cm === shown.cm
+          : height.ft === shown.ft && height.in === shown.in;
+      if (untouched) return exactCm;
+    }
+    if (units === "metric") return parseNumber(height.cm);
+    const ft = parseNumber(height.ft);
+    const inches = height.in.trim() === "" ? 0 : parseNumber(height.in);
+    if (ft == null || ft < 0 || inches == null || inches < 0 || inches >= 12) {
+      return null;
+    }
+    return inToCm(ft * 12 + inches);
+  }
+
+  function readWeightKg(): number | null {
+    if (exactKg != null && weight === weightField(exactKg, units)) return exactKg;
+    const n = parseNumber(weight);
+    if (n == null || n <= 0) return null;
+    return units === "metric" ? n : lbToKg(n);
+  }
 
   function onUnitsChange(next: Units) {
     if (next === units) return;
-    // convert weight display so the user sees their existing value in the new units
-    const w = parseFloat(weight);
-    if (!Number.isNaN(w)) {
-      setWeight(
-        next === "imperial"
-          ? String(round1(kgToLb(w)))
-          : String(round1(lbToKg(w)))
-      );
+    // Carry what's on screen over to the new units.
+    const cm = readHeightCm();
+    if (cm != null) {
+      setExactCm(cm);
+      setHeight(heightFields(cm));
+    }
+    const kg = readWeightKg();
+    if (kg != null) {
+      setExactKg(kg);
+      setWeight(weightField(kg, next));
     }
     setUnits(next);
+  }
+
+  // Say what's wrong and put the user on the field to fix.
+  function fail(field: string, message: string) {
+    setError({ field, message });
+    document.getElementById(field)?.focus();
+  }
+
+  function fieldProps(id: string) {
+    const invalid = error?.field === id;
+    return {
+      id,
+      "aria-invalid": invalid || undefined,
+      "aria-describedby": invalid ? "setup-error" : undefined,
+    };
   }
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
 
-    const ageNum = parseInt(age, 10);
-    if (!Number.isFinite(ageNum) || ageNum < 13 || ageNum > 120) {
-      setError("Please enter a valid age (13–120).");
+    const ageNum = looseInt(age, 13, 120);
+    if (ageNum == null) {
+      fail("age", "Please enter a valid age (13–120).");
       return;
     }
 
-    let cm: number;
-    if (units === "metric") {
-      cm = parseFloat(heightCm);
-      if (!Number.isFinite(cm) || cm < HEIGHT_MIN_CM || cm > HEIGHT_MAX_CM) {
-        setError("Please enter a valid height (100–250 cm).");
-        return;
+    const cm = readHeightCm();
+    if (cm == null || cm < HEIGHT_MIN_CM || cm > HEIGHT_MAX_CM) {
+      if (units === "metric") {
+        fail("height", "Please enter a valid height (100–250 cm).");
+      } else {
+        fail(
+          "height-ft",
+          "Please enter a valid height (3 ft 4 in to 8 ft 2 in, with inches under 12)."
+        );
       }
-    } else {
-      const ft = parseInt(heightFt, 10);
-      const inches = heightIn === "" ? 0 : parseFloat(heightIn);
-      if (!Number.isFinite(ft) || ft < 3 || ft > 8) {
-        setError("Please enter a valid height in feet.");
-        return;
-      }
-      cm = inToCm(ft * 12 + inches);
-    }
-
-    const wRaw = parseFloat(weight);
-    if (!Number.isFinite(wRaw) || wRaw <= 0) {
-      setError("Please enter a valid weight.");
       return;
     }
-    const kg = units === "metric" ? wRaw : lbToKg(wRaw);
-    if (kg < WEIGHT_MIN_KG || kg > WEIGHT_MAX_KG) {
-      setError("Please enter a valid weight (30–300 kg / 66–660 lb).");
+
+    const kg = readWeightKg();
+    if (kg == null || kg < WEIGHT_MIN_KG || kg > WEIGHT_MAX_KG) {
+      fail(
+        "weight",
+        units === "metric"
+          ? "Please enter a valid weight (30–300 kg)."
+          : "Please enter a valid weight (67–661 lb)."
+      );
       return;
     }
 
     let bf: number | null = null;
     if (bodyFat.trim() !== "") {
-      const bfNum = parseFloat(bodyFat);
+      const bfNum = parseNumber(bodyFat);
       if (
-        !Number.isFinite(bfNum) ||
+        bfNum == null ||
         bfNum < BODY_FAT_MIN_PCT ||
         bfNum > BODY_FAT_MAX_PCT
       ) {
-        setError("Please enter a valid body-fat % (1–75) or leave it blank.");
+        fail("bf", "Please enter a valid body-fat % (1–75) or leave it blank.");
         return;
       }
       bf = bfNum;
     }
 
     function parseIntField(
+      field: string,
       value: string,
       min: number,
       max: number,
       label: string
     ): number | null | "INVALID" {
       if (value.trim() === "") return null;
-      const n = parseInt(value, 10);
-      if (!Number.isFinite(n) || n < min || n > max) {
-        setError(`Please enter a valid ${label} (${min}–${max.toLocaleString()}) or leave it blank.`);
+      const n = looseInt(value, min, max);
+      if (n == null) {
+        fail(
+          field,
+          `Please enter a valid ${label} (${min}–${max.toLocaleString()}) or leave it blank.`
+        );
         return "INVALID";
       }
       return n;
@@ -248,13 +293,14 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
     // once a message is set, so the caller just bails.
     function readTypicalDay() {
       if (activeSource === "total") {
-        const total = parseIntField(activeKcal, 0, 4000, "active-calorie value");
+        const total = parseIntField("active-kcal", activeKcal, 0, 4000, "active-calorie value");
         if (total === "INVALID") return null;
         // Blank used to mean "fall back to the estimate", which made the
         // choice above a lie. On this side of the toggle the number is the
         // whole answer, so it has to be there.
         if (total == null) {
-          setError(
+          fail(
+            "active-kcal",
             "Enter your daily active calories, or switch to From activity."
           );
           return null;
@@ -275,13 +321,14 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       }
 
       // Every field here is optional, and every one is read.
-      const steps = parseIntField(stepsPerDay, 0, 100000, "step count");
+      const steps = parseIntField("steps", stepsPerDay, 0, 100000, "step count");
       if (steps === "INVALID") return null;
 
-      const lifting = parseIntField(liftingPerWeek, 0, 21, "session count");
+      const lifting = parseIntField("lifting-freq", liftingPerWeek, 0, 21, "session count");
       if (lifting === "INVALID") return null;
 
       const liftingMinNum = parseIntField(
+        "lifting-min",
         liftingMin,
         1,
         300,
@@ -289,10 +336,11 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       );
       if (liftingMinNum === "INVALID") return null;
 
-      const cardio = parseIntField(cardioPerWeek, 0, 21, "cardio session count");
+      const cardio = parseIntField("cardio-freq", cardioPerWeek, 0, 21, "cardio session count");
       if (cardio === "INVALID") return null;
 
       const cardioMinNum = parseIntField(
+        "cardio-min",
         cardioMin,
         1,
         300,
@@ -318,11 +366,13 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
         await saveProfile({
           sex,
           age: ageNum,
-          heightCm: round1(cm),
-          weightKg: round1(kg),
+          heightCm: cm,
+          weightKg: kg,
           bodyFatPct: bf,
           units,
-          timezone,
+          // The device's own zone, as TimezoneSync keeps it. The one this page
+          // loaded with can be stale after travelling.
+          timezone: deviceTimezone(),
           ...typicalDay,
           // Lactation only applies to female profiles; otherwise force "none".
           lactationStatus: sex === "female" ? lactationStatus : "none",
@@ -335,14 +385,17 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       } catch (err) {
         // redirect() throws on success — ignore it, surface real failures.
         if (!isNextRedirectError(err)) {
-          setError("Couldn't save. Please try again.");
+          setError({
+            field: "",
+            message: "Couldn't save. Check your connection and try again.",
+          });
           return;
         }
         // Saved — if height/body fat actually changed, push them to Health
         // Connect right away. Other profile edits don't need the full pass.
         if (
           !initial ||
-          round1(cm) !== initial.heightCm ||
+          round1(cm) !== round1(initial.heightCm) ||
           bf !== initial.bodyFatPct
         ) {
           nudgeMeasurementSync();
@@ -353,11 +406,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
 
   // What the week on screen works out to, live. Derived with the very function
   // the server uses, so the preview can't promise one number and save another.
-  const weightKgLive = (() => {
-    const n = parseFloat(weight);
-    if (!Number.isFinite(n) || n <= 0) return null;
-    return units === "metric" ? n : lbToKg(n);
-  })();
+  const weightKgLive = readWeightKg();
   const typicalActive =
     weightKgLive == null
       ? null
@@ -377,6 +426,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       <div className="flex items-center justify-between">
         <FieldLabel>Units</FieldLabel>
         <SegmentedToggle<Units>
+          label="Units"
           value={units}
           onChange={onUnitsChange}
           options={[
@@ -390,6 +440,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       <div className="space-y-2">
         <FieldLabel>Sex</FieldLabel>
         <SegmentedToggle<Sex>
+          label="Sex"
           value={sex}
           onChange={setSex}
           fullWidth
@@ -413,7 +464,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       {/* Age */}
       <Field label="Age" icon={CalendarDays} htmlFor="age" suffix="years">
         <Input
-          id="age"
+          {...fieldProps("age")}
           inputMode="numeric"
           pattern="\d*"
           placeholder="28"
@@ -427,11 +478,11 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       {units === "metric" ? (
         <Field label="Height" icon={Ruler} htmlFor="height" suffix="cm">
           <Input
-            id="height"
+            {...fieldProps("height")}
             inputMode="decimal"
             placeholder="178"
-            value={heightCm}
-            onChange={(e) => setHeightCm(e.target.value)}
+            value={height.cm}
+            onChange={(e) => setHeight({ ...height, cm: e.target.value })}
             required
           />
         </Field>
@@ -443,11 +494,11 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
           <div className="grid grid-cols-2 gap-3">
             <div className="relative">
               <Input
-                id="height-ft"
+                {...fieldProps("height-ft")}
                 inputMode="numeric"
                 placeholder="5"
-                value={heightFt}
-                onChange={(e) => setHeightFt(e.target.value)}
+                value={height.ft}
+                onChange={(e) => setHeight({ ...height, ft: e.target.value })}
                 required
                 className="pr-10"
               />
@@ -455,10 +506,11 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
             </div>
             <div className="relative">
               <Input
+                aria-label="Height, inches"
                 inputMode="numeric"
                 placeholder="10"
-                value={heightIn}
-                onChange={(e) => setHeightIn(e.target.value)}
+                value={height.in}
+                onChange={(e) => setHeight({ ...height, in: e.target.value })}
                 className="pr-10"
               />
               <Suffix>in</Suffix>
@@ -475,7 +527,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
         suffix={units === "metric" ? "kg" : "lb"}
       >
         <Input
-          id="weight"
+          {...fieldProps("weight")}
           inputMode="decimal"
           placeholder={units === "metric" ? "72" : "160"}
           value={weight}
@@ -487,7 +539,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       {/* Body Fat */}
       <Field label="Body fat" icon={Percent} htmlFor="bf" suffix="%" optional>
         <Input
-          id="bf"
+          {...fieldProps("bf")}
           inputMode="decimal"
           placeholder="18"
           value={bodyFat}
@@ -503,6 +555,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
           <div className="space-y-2">
             <FieldLabel>Are you nursing?</FieldLabel>
             <SegmentedToggle<LactationStatus>
+              label="Are you nursing?"
               value={lactationStatus}
               onChange={setLactationStatus}
               fullWidth
@@ -512,7 +565,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
                 { value: "partial", label: "Partially" },
               ]}
             />
-            <p className="text-[11px] text-muted-foreground/70">
+            <p className="text-[11px] text-muted-foreground">
               {lactationStatus === "none"
                 ? "Making milk burns extra energy — turn this on and we'll add it to your maintenance calories."
                 : lactationStatus === "exclusive"
@@ -526,6 +579,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
               <div className="space-y-2">
                 <FieldLabel>Baby&rsquo;s age</FieldLabel>
                 <SegmentedToggle<LactationStage>
+                  label="Baby’s age"
                   value={lactationStage}
                   onChange={setLactationStage}
                   fullWidth
@@ -535,7 +589,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
                     { value: "12mo+", label: "12+ mo" },
                   ]}
                 />
-                <p className="text-[11px] text-muted-foreground/70">
+                <p className="text-[11px] text-muted-foreground">
                   Milk production — and the calories it costs — tapers as your
                   baby grows and starts solids.
                 </p>
@@ -544,6 +598,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
               <div className="space-y-2">
                 <FieldLabel>What&rsquo;s your aim?</FieldLabel>
                 <SegmentedToggle<LactationBasis>
+                  label="What’s your aim?"
                   value={lactationBasis}
                   onChange={setLactationBasis}
                   fullWidth
@@ -552,7 +607,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
                     { value: "iom", label: "Gentle loss" },
                   ]}
                 />
-                <p className="text-[11px] text-muted-foreground/70">
+                <p className="text-[11px] text-muted-foreground">
                   {lactationBasis === "maintain"
                     ? "Covers the full cost of making milk so your weight stays steady. Pick a Lose goal later if you want a deficit."
                     : "Follows the IOM guideline — assumes you gently use up pregnancy fat stores, so it builds in a small daily deficit (first 6 months)."}
@@ -584,7 +639,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       {/* Activity — the typical day every day starts on */}
       <div className="space-y-5 pt-2">
         <SectionHeader icon={Activity}>Activity</SectionHeader>
-        <p className="-mt-2 text-[11px] text-muted-foreground/70">
+        <p className="-mt-2 text-[11px] text-muted-foreground">
           Your ordinary week. Every day starts here, and a day only moves off it
           when your watch or your own entry says otherwise.
         </p>
@@ -594,6 +649,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
         <div className="space-y-2">
           <FieldLabel>Active burn</FieldLabel>
           <SegmentedToggle<ActiveSource>
+            label="Active burn"
             value={activeSource}
             onChange={setActiveSource}
             fullWidth
@@ -614,7 +670,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
               optional
             >
               <Input
-                id="steps"
+                {...fieldProps("steps")}
                 inputMode="numeric"
                 placeholder="8,000"
                 value={stepsPerDay}
@@ -625,11 +681,11 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
             <SessionGroup
               label="Weight training"
               icon={Dumbbell}
-              freqId="lifting-freq"
+              freqProps={fieldProps("lifting-freq")}
               freqValue={liftingPerWeek}
               onFreqChange={setLiftingPerWeek}
               freqPlaceholder="3"
-              durId="lifting-min"
+              durProps={fieldProps("lifting-min")}
               durValue={liftingMin}
               onDurChange={setLiftingMin}
               durPlaceholder="60"
@@ -638,11 +694,11 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
             <SessionGroup
               label="Cardio"
               icon={HeartPulse}
-              freqId="cardio-freq"
+              freqProps={fieldProps("cardio-freq")}
               freqValue={cardioPerWeek}
               onFreqChange={setCardioPerWeek}
               freqPlaceholder="2"
-              durId="cardio-min"
+              durProps={fieldProps("cardio-min")}
               durValue={cardioMin}
               onDurChange={setCardioMin}
               durPlaceholder="30"
@@ -676,14 +732,14 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
               suffix="kcal/day"
             >
               <Input
-                id="active-kcal"
+                {...fieldProps("active-kcal")}
                 inputMode="numeric"
                 placeholder="450"
                 value={activeKcal}
                 onChange={(e) => setActiveKcal(e.target.value)}
               />
             </Field>
-            <p className="text-[11px] text-muted-foreground/70">
+            <p className="text-[11px] text-muted-foreground">
               The daily average your watch gives you, used as-is — nothing is
               estimated on top of it.
             </p>
@@ -692,8 +748,8 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
       </div>
 
       {error && (
-        <p className="text-sm text-destructive" role="alert">
-          {error}
+        <p id="setup-error" className="text-sm text-destructive" role="alert">
+          {error.message}
         </p>
       )}
 
@@ -703,7 +759,7 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
         disabled={pending}
         className="w-full rounded-full shadow-sm"
       >
-        {pending ? "Saving…" : "Continue"}
+        {pending ? "Saving…" : initial ? "Save" : "Continue"}
       </Button>
     </form>
   );
@@ -712,22 +768,22 @@ export function SetupForm({ initial }: { initial: InitialProfile }) {
 function SessionGroup({
   label,
   icon,
-  freqId,
+  freqProps,
   freqValue,
   onFreqChange,
   freqPlaceholder,
-  durId,
+  durProps,
   durValue,
   onDurChange,
   durPlaceholder,
 }: {
   label: string;
   icon: LucideIcon;
-  freqId: string;
+  freqProps: { id: string };
   freqValue: string;
   onFreqChange: (v: string) => void;
   freqPlaceholder: string;
-  durId: string;
+  durProps: { id: string };
   durValue: string;
   onDurChange: (v: string) => void;
   durPlaceholder: string;
@@ -735,7 +791,7 @@ function SessionGroup({
   return (
     <div className="space-y-2">
       <div className="flex items-baseline justify-between">
-        <FieldLabel icon={icon} htmlFor={freqId}>
+        <FieldLabel icon={icon} htmlFor={freqProps.id}>
           {label}
         </FieldLabel>
         <OptionalTag />
@@ -743,7 +799,7 @@ function SessionGroup({
       <div className="grid grid-cols-2 gap-3">
         <div className="relative">
           <Input
-            id={freqId}
+            {...freqProps}
             inputMode="numeric"
             placeholder={freqPlaceholder}
             value={freqValue}
@@ -756,7 +812,8 @@ function SessionGroup({
         </div>
         <div className="relative">
           <Input
-            id={durId}
+            {...durProps}
+            aria-label={`${label}, minutes per session`}
             inputMode="numeric"
             placeholder={durPlaceholder}
             value={durValue}
@@ -795,7 +852,7 @@ function FieldLabel({
 
 function OptionalTag() {
   return (
-    <span className="text-xs font-medium text-muted-foreground/60">
+    <span className="text-xs font-medium text-muted-foreground">
       Optional
     </span>
   );
@@ -868,11 +925,14 @@ type ToggleOption<T extends string> = {
 };
 
 function SegmentedToggle<T extends string>({
+  label,
   value,
   onChange,
   options,
   fullWidth,
 }: {
+  /** Names the group for a screen reader. */
+  label: string;
   value: T;
   onChange: (next: T) => void;
   options: ToggleOption<T>[];
@@ -880,6 +940,8 @@ function SegmentedToggle<T extends string>({
 }) {
   return (
     <div
+      role="group"
+      aria-label={label}
       className={cn(
         "inline-flex rounded-full bg-muted p-1",
         fullWidth && "w-full"
@@ -892,6 +954,7 @@ function SegmentedToggle<T extends string>({
           <button
             key={opt.value}
             type="button"
+            aria-pressed={active}
             onClick={() => onChange(opt.value)}
             className={cn(
               "flex flex-1 items-center justify-center gap-1.5 rounded-full",

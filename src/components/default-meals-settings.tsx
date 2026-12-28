@@ -1,12 +1,14 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Clock, Plus, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { toast } from "@/lib/toast";
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 import {
   addDefaultMeal,
@@ -22,7 +24,7 @@ export function DefaultMealsSettings({ initial }: { initial: DefaultMealRow[] })
   const [newName, setNewName] = useState("");
   const [newTime, setNewTime] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
+  const [pending, run] = useSave();
 
   function add() {
     const name = newName.trim();
@@ -31,15 +33,12 @@ export function DefaultMealsSettings({ initial }: { initial: DefaultMealRow[] })
       return;
     }
     setError(null);
-    startTransition(async () => {
-      try {
-        await addDefaultMeal(name, newTime);
+    run(() => addDefaultMeal(name, newTime), {
+      onSuccess: () => {
         setNewName("");
         setNewTime("");
         router.refresh();
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Couldn't add that.");
-      }
+      },
     });
   }
 
@@ -49,7 +48,7 @@ export function DefaultMealsSettings({ initial }: { initial: DefaultMealRow[] })
         <Clock className="h-3.5 w-3.5 text-muted-foreground" />
         <span className="text-sm font-medium">Default meals</span>
       </div>
-      <p className="mb-3 text-[11px] text-muted-foreground/70">
+      <p className="mb-3 text-[11px] text-muted-foreground">
         Meals that appear on every new day, ready to log into. Leave empty to
         keep creating meals as you go.
       </p>
@@ -66,6 +65,7 @@ export function DefaultMealsSettings({ initial }: { initial: DefaultMealRow[] })
         <Input
           value={newName}
           onChange={(e) => setNewName(e.target.value)}
+          maxLength={60}
           placeholder="Meal name"
           aria-label="New default meal name"
           className="h-9 flex-1 text-sm"
@@ -108,27 +108,31 @@ function DefaultMealItem({ meal }: { meal: DefaultMealRow }) {
   const router = useRouter();
   const [name, setName] = useState(meal.name);
   const [time, setTime] = useState(meal.timeHhmm);
-  const [pending, startTransition] = useTransition();
+  const [pending, run] = useSave();
 
   // Persist a field edit on blur, only when it actually changed. Snap back to
-  // the saved value if the server rejects it (e.g. an emptied name).
+  // the saved value if it can't be kept.
   function save(next: { name: string; timeHhmm: string }) {
     if (next.name === meal.name && next.timeHhmm === meal.timeHhmm) return;
-    startTransition(async () => {
-      try {
-        await updateDefaultMeal(meal.id, next);
-        router.refresh();
-      } catch {
-        setName(meal.name);
-        setTime(meal.timeHhmm);
-      }
+    const revert = () => {
+      setName(meal.name);
+      setTime(meal.timeHhmm);
+    };
+    if (!next.name || !next.timeHhmm) {
+      revert();
+      toast("A default meal needs a name and a time.", "error");
+      return;
+    }
+    run(() => updateDefaultMeal(meal.id, next), {
+      onSuccess: () => router.refresh(),
+      onError: revert,
     });
   }
 
   function remove() {
-    startTransition(async () => {
-      await deleteDefaultMeal(meal.id);
-      router.refresh();
+    run(() => deleteDefaultMeal(meal.id), {
+      onSuccess: () => router.refresh(),
+      success: `${meal.name} removed`,
     });
   }
 
@@ -138,7 +142,8 @@ function DefaultMealItem({ meal }: { meal: DefaultMealRow }) {
         value={name}
         onChange={(e) => setName(e.target.value)}
         onBlur={() => save({ name: name.trim(), timeHhmm: time })}
-        aria-label="Meal name"
+        maxLength={60}
+        aria-label={`${meal.name}, name`}
         className="h-9 flex-1 text-sm"
       />
       <Input
@@ -146,7 +151,7 @@ function DefaultMealItem({ meal }: { meal: DefaultMealRow }) {
         value={time}
         onChange={(e) => setTime(e.target.value)}
         onBlur={() => save({ name: name.trim(), timeHhmm: time })}
-        aria-label="Meal time"
+        aria-label={`${meal.name}, time`}
         className="h-9 w-28 tabular-nums"
       />
       <button

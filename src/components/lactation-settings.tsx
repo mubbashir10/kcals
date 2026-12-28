@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useState } from "react";
 import { Baby } from "lucide-react";
 
 import { Card } from "@/components/ui/card";
@@ -14,6 +14,7 @@ import {
   type LactationStatus,
 } from "@/lib/lactation";
 import type { Sex } from "@/lib/bmr";
+import { useSave } from "@/lib/use-save";
 import { cn } from "@/lib/utils";
 
 type Props = {
@@ -59,7 +60,7 @@ export function LactationSettings({ sex, initial }: Props) {
   const [status, setStatus] = useState<LactationStatus>(initial.status);
   const [stage, setStage] = useState<LactationStage>(initial.stage);
   const [basis, setBasis] = useState<LactationBasis>(initial.basis);
-  const [, startTransition] = useTransition();
+  const [, run] = useSave();
 
   function save(
     nextStatus: LactationStatus,
@@ -69,13 +70,21 @@ export function LactationSettings({ sex, initial }: Props) {
     setStatus(nextStatus);
     setStage(nextStage);
     setBasis(nextBasis);
-    startTransition(async () => {
-      await setLactation(
-        nextStatus,
-        nextStatus === "none" ? null : nextStage,
-        nextBasis
-      );
-    });
+    run(
+      () =>
+        setLactation(
+          nextStatus,
+          nextStatus === "none" ? null : nextStage,
+          nextBasis
+        ),
+      {
+        onError: () => {
+          setStatus(status);
+          setStage(stage);
+          setBasis(basis);
+        },
+      }
+    );
   }
 
   const nursing = status !== "none";
@@ -93,18 +102,23 @@ export function LactationSettings({ sex, initial }: Props) {
           <Baby className="h-3 w-3 text-muted-foreground" />
           Breastfeeding
         </div>
-        <div className="grid grid-cols-3 gap-1">
+        <div
+          role="group"
+          aria-label="Breastfeeding"
+          className="grid grid-cols-3 gap-1"
+        >
           {STATUS_OPTIONS.map((opt) => {
             const active = opt.value === status;
             return (
               <button
                 key={opt.value}
                 type="button"
+                aria-pressed={active}
                 onClick={() => save(opt.value, stage, basis)}
                 className={cn(
                   "rounded-xl px-2 py-2.5 text-center text-[11px] font-medium transition-all",
                   active
-                    ? "bg-grad-primary text-primary-foreground shadow-glow"
+                    ? "bg-grad-primary text-white shadow-glow"
                     : "text-foreground/70 hover:bg-accent/40 hover:text-foreground"
                 )}
               >
@@ -113,7 +127,7 @@ export function LactationSettings({ sex, initial }: Props) {
             );
           })}
         </div>
-        <p className="px-1 pt-1 text-[11px] text-muted-foreground/80">
+        <p className="px-1 pt-1 text-[11px] text-muted-foreground">
           {STATUS_OPTIONS.find((o) => o.value === status)?.hint}
         </p>
       </Card>
@@ -124,18 +138,23 @@ export function LactationSettings({ sex, initial }: Props) {
             <div className="px-1 text-xs text-muted-foreground">
               Baby&rsquo;s age
             </div>
-            <div className="grid grid-cols-3 gap-1">
+            <div
+              role="group"
+              aria-label="Baby’s age"
+              className="grid grid-cols-3 gap-1"
+            >
               {LACTATION_STAGES.map((s) => {
                 const active = s === stage;
                 return (
                   <button
                     key={s}
                     type="button"
+                    aria-pressed={active}
                     onClick={() => save(status, s, basis)}
                     className={cn(
                       "rounded-xl px-2 py-2.5 text-center text-[11px] font-medium transition-all",
                       active
-                        ? "bg-grad-primary text-primary-foreground shadow-glow"
+                        ? "bg-grad-primary text-white shadow-glow"
                         : "text-foreground/70 hover:bg-accent/40 hover:text-foreground"
                     )}
                   >
@@ -144,7 +163,7 @@ export function LactationSettings({ sex, initial }: Props) {
                 );
               })}
             </div>
-            <p className="px-1 pt-1 text-[11px] text-muted-foreground/80">
+            <p className="px-1 pt-1 text-[11px] text-muted-foreground">
               Milk production tapers as your baby grows and starts solids.
             </p>
           </Card>
@@ -159,11 +178,12 @@ export function LactationSettings({ sex, initial }: Props) {
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={active}
                   onClick={() => save(status, stage, opt.value)}
                   className={cn(
                     "w-full rounded-xl px-3 py-2.5 text-left transition-all",
                     active
-                      ? "bg-grad-primary text-primary-foreground shadow-glow"
+                      ? "bg-grad-primary text-white shadow-glow"
                       : "text-foreground/80 hover:bg-accent/40 hover:text-foreground"
                   )}
                 >
@@ -171,7 +191,7 @@ export function LactationSettings({ sex, initial }: Props) {
                   <div
                     className={cn(
                       "text-[11px]",
-                      active ? "text-background/70" : "text-muted-foreground"
+                      active ? "text-white" : "text-muted-foreground"
                     )}
                   >
                     {opt.hint}
@@ -193,7 +213,7 @@ export function LactationSettings({ sex, initial }: Props) {
                 kcal / day
               </span>
             </div>
-            <p className="mt-2 text-[11px] text-muted-foreground/80">
+            <p className="mt-2 text-[11px] text-muted-foreground">
               The energy your body spends making milk, added on top of your BMR
               + activity.
             </p>
